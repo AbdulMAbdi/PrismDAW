@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: prismdaw-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: prismdaw
+      POSTGRES_PASSWORD: prismdaw
+      POSTGRES_DB: prismdaw
+    volumes:
+      - prismdaw_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prismdaw -d prismdaw"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  prismdaw_pgdata:

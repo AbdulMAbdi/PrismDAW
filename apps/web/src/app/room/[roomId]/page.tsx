@@ -1,0 +1,29 @@
+import { ChannelRack } from "@/components/daw/ChannelRack";
+import { RoomSidebar } from "@/components/daw/RoomSidebar";
+import { ShaderPanel } from "@/components/daw/ShaderPanel";
+import { SongGrid } from "@/components/daw/SongGrid";
+import { TransportBar } from "@/components/daw/TransportBar";
+
+export interface RoomPageProps {
+  params: Promise<{ roomId: string }>;
+}
+
+export default async function RoomPage({ params }: RoomPageProps) {
+  const { roomId } = await params;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
+      <TransportBar roomId={roomId} />
+
+      <div className="flex flex-1 flex-col lg:flex-row">
+        <main className="flex-1 space-y-4 p-4">
+          <ShaderPanel />
+          <ChannelRack />
+          <SongGrid />
+        </main>
+
+        <RoomSidebar />
+      </div>
+    </div>
+  );
+}

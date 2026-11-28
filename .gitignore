@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Build & Wrangler
+dist/
+build/
+.wrangler/
+*.tsbuildinfo
+
+# Environment variables
+.env*
+!.env.example
+
+# Testing & Coverage
+coverage/
+
+# Logs & OS
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
