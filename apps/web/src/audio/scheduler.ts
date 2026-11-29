@@ -1,59 +1,55 @@
-import type { PlaybackMode } from "@prismdaw/shared";
-
-export interface SchedulerCallbacks {
-  onStep?: (stepIndex: number, scheduledTime: number) => void;
+export function secondsPerSixteenth(bpm: number): number {
+  const safeBpm = Math.max(40, Math.min(240, bpm));
+  return 60 / safeBpm / 4;
 }
 
-export interface SchedulerConfig {
-  bpm?: number;
-  mode?: PlaybackMode;
-  lookaheadMs?: number;
-  scheduleAheadSec?: number;
+export function advanceStep(currentStep: number, totalSteps = 16): number {
+  return (currentStep + 1) % totalSteps;
+}
+
+export interface ScheduledStepEvent {
+  step: number;
+  time: number; // AudioContext.currentTime when this step will actually sound
 }
 
 export class LookaheadScheduler {
-  private bpm: number;
-  private mode: PlaybackMode;
-  private running = false;
-  private readonly callbacks: SchedulerCallbacks;
+  private ctx: AudioContext;
+  private timerId: ReturnType<typeof setInterval> | null = null;
+  private currentStep = 0;
+  private nextNoteTime = 0;
 
-  constructor(config: SchedulerConfig = {}, callbacks: SchedulerCallbacks = {}) {
-    this.bpm = config.bpm ?? 124;
-    this.mode = config.mode ?? "pattern";
-    this.callbacks = callbacks;
+  private readonly lookaheadMs = 25;
+  private readonly scheduleAheadSec = 0.1;
+
+  constructor(
+    ctx: AudioContext,
+    private onScheduleStep: (event: ScheduledStepEvent) => void,
+    private getBpm: () => number
+  ) {
+    this.ctx = ctx;
   }
 
   start(): void {
-    if (this.running) return;
-    this.running = true;
-    // TODO(audio): implement 25ms lookahead loop scheduling 100ms ahead on AudioContext.currentTime
-    void this.callbacks;
+    if (this.timerId !== null) return;
+    this.currentStep = 0;
+    this.nextNoteTime = this.ctx.currentTime + 0.05; // tiny buffer for clean first beat
+    this.timerId = setInterval(() => this.tick(), this.lookaheadMs);
+    this.tick();
   }
 
   stop(): void {
-    this.running = false;
-    // TODO(audio): clear lookahead interval and reset musical step cursor
+    if (this.timerId !== null) {
+      clearInterval(this.timerId);
+      this.timerId = null;
+    }
+    this.currentStep = 0;
   }
 
-  setBpm(bpm: number): void {
-    this.bpm = Math.max(40, Math.min(240, bpm));
-    // TODO(audio): recalculate step duration without introducing timing drift
-  }
-
-  setMode(mode: PlaybackMode): void {
-    this.mode = mode;
-    // TODO(audio): switch scheduling cursor between active pattern loop and song grid timeline
-  }
-
-  getBpm(): number {
-    return this.bpm;
-  }
-
-  getMode(): PlaybackMode {
-    return this.mode;
-  }
-
-  isRunning(): boolean {
-    return this.running;
+  private tick(): void {
+    while (this.nextNoteTime < this.ctx.currentTime + this.scheduleAheadSec) {
+      this.onScheduleStep({ step: this.currentStep, time: this.nextNoteTime });
+      this.nextNoteTime += secondsPerSixteenth(this.getBpm());
+      this.currentStep = advanceStep(this.currentStep, 16);
+    }
   }
 }

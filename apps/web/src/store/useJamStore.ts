@@ -74,6 +74,15 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
   },
 };
 
+function createSeededSteps(activeIndices: number[], length = 16): Step[] {
+  const activeSet = new Set(activeIndices);
+  return Array.from({ length }, (_, index) => ({
+    index,
+    active: activeSet.has(index),
+    velocity: 0.85,
+  }));
+}
+
 const DEFAULT_PATTERNS: Record<string, Pattern> = {
   "pat-1": {
     id: "pat-1",
@@ -82,10 +91,10 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
     lengthSteps: 16,
     lockedByUserId: null,
     stepsByChannel: {
-      kick: createEmptySteps(),
-      snare: createEmptySteps(),
-      hihat: createEmptySteps(),
-      synth: createEmptySteps(),
+      kick: createSeededSteps([0, 4, 8, 12]),
+      snare: createSeededSteps([4, 12]),
+      hihat: createSeededSteps([0, 2, 4, 6, 8, 10, 12, 14]),
+      synth: createSeededSteps([0, 3, 7, 10, 14]),
     },
   },
 };
@@ -111,6 +120,7 @@ export interface JamStoreState {
   togglePlay: () => void;
   setBpm: (bpm: number) => void;
   setMode: (mode: PlaybackMode) => void;
+  setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
   upsertSongClip: (clip: SongClip) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
@@ -156,22 +166,23 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   togglePlay: () =>
     set((state) => {
-      // TODO(state): coordinate LookaheadScheduler start/stop and broadcast TRANSPORT_UPDATE
+      const nextPlaying = !state.transport.isPlaying;
       return {
         transport: {
           ...state.transport,
-          isPlaying: !state.transport.isPlaying,
+          isPlaying: nextPlaying,
+          currentStep: nextPlaying ? state.transport.currentStep : 0,
         },
       };
     }),
 
   setBpm: (bpm) =>
     set((state) => {
-      // TODO(state): clamp BPM, update LookaheadScheduler, and emit TRANSPORT_UPDATE
+      const clampedBpm = Math.max(40, Math.min(240, Math.round(bpm)));
       return {
         transport: {
           ...state.transport,
-          bpm,
+          bpm: clampedBpm,
         },
       };
     }),
@@ -186,13 +197,42 @@ export const useJamStore = create<JamStoreState>((set) => ({
         },
       };
     }),
+  setCurrentStep: (currentStep) =>
+    set((state) => ({
+      transport: {
+        ...state.transport,
+        currentStep,
+      },
+    })),
 
-  toggleStep: (patternId, channelId, stepIndex) => {
-    // TODO(state): apply optimistic step toggle and emit PATTERN_STEP_TOGGLE over JamRoomSocket
-    void patternId;
-    void channelId;
-    void stepIndex;
-  },
+  toggleStep: (patternId, channelId, stepIndex) =>
+    set((state) => {
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+
+      const channelSteps = pattern.stepsByChannel[channelId];
+      if (!channelSteps || stepIndex < 0 || stepIndex >= channelSteps.length) {
+        return state;
+      }
+
+      const updatedSteps = channelSteps.map((step, idx) =>
+        idx === stepIndex ? { ...step, active: !step.active } : step
+      );
+
+      // TODO(realtime): emit PATTERN_STEP_TOGGLE over JamRoomSocket on Day 4
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            stepsByChannel: {
+              ...pattern.stepsByChannel,
+              [channelId]: updatedSteps,
+            },
+          },
+        },
+      };
+    }),
 
   upsertSongClip: (clip) => {
     // TODO(state): validate track/bar placement and emit SONG_CLIP_UPSERT

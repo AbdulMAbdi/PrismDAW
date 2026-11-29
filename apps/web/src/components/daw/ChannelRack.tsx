@@ -1,71 +1,99 @@
 "use client";
 
+import type { Channel } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
-
-const STEP_INDICES = Array.from({ length: 16 }, (_, index) => index);
+import { getAudioEngine } from "@/audio/engineSingleton";
 
 export function ChannelRack() {
   const channels = useJamStore((s) => s.channels);
   const patterns = useJamStore((s) => s.patterns);
   const activePatternId = useJamStore((s) => s.transport.activePatternId);
+  const currentStep = useJamStore((s) => s.transport.currentStep);
+  const isPlaying = useJamStore((s) => s.transport.isPlaying);
   const toggleStep = useJamStore((s) => s.toggleStep);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
-  const channelList = Object.values(channels);
+  if (!activePattern) {
+    return (
+      <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4 text-sm text-zinc-400">
+        No active pattern selected.
+      </div>
+    );
+  }
+
+  const handlePreviewChannel = async (channel: Channel) => {
+    const { audioCtx, synth } = getAudioEngine();
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
+
+    const now = audioCtx.currentTime;
+    if (channel.kind === "kick") synth.triggerKick(now, 0.9);
+    if (channel.kind === "snare") synth.triggerSnare(now, 0.9);
+    if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9);
+    if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.85);
+  };
 
   return (
-    <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+    <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
       <div className="mb-3 flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Channel Rack</h2>
-          <p className="text-xs text-zinc-400">
-            {activePattern ? activePattern.name : "No pattern selected"} &middot; 16-step grid
-          </p>
-        </div>
-        <span className="rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400">
-          {/* TODO(daw): display active pattern soft-lock owner badge */}
-          Unlocked
+        <h2 className="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+          Channel Rack — {activePattern.name}
+        </h2>
+        <span className="text-xs text-zinc-400">
+          Click instrument name to audition
         </span>
       </div>
 
       <div className="space-y-2 overflow-x-auto">
-        {channelList.map((channel) => {
-          const steps = activePattern?.stepsByChannel[channel.id] ?? [];
-          return (
-            <div key={channel.id} className="flex min-w-max items-center gap-2">
-              <div className="flex w-40 shrink-0 items-center justify-between rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: channel.color }}
-                  />
-                  <span className="truncate text-xs font-medium text-zinc-200">{channel.name}</span>
-                </div>
-                <div className="flex items-center gap-1 text-[10px] text-zinc-500">
-                  <span className="rounded border border-zinc-800 px-1">M</span>
-                  <span className="rounded border border-zinc-800 px-1">S</span>
-                </div>
-              </div>
+        {Object.values(channels).map((channel) => {
+          const steps = activePattern.stepsByChannel[channel.id] ?? [];
 
-              <div className="grid grid-cols-16 gap-1">
-                {STEP_INDICES.map((stepIdx) => {
-                  const isActive = steps[stepIdx]?.active ?? false;
-                  const isBeatStart = stepIdx % 4 === 0;
+          return (
+            <div key={channel.id} className="flex items-center gap-3">
+              {/* Instrument Label / Preview Trigger */}
+              <button
+                type="button"
+                onClick={() => handlePreviewChannel(channel)}
+                className="flex w-32 shrink-0 items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-3 py-2 text-left text-xs font-medium text-zinc-100 transition hover:border-zinc-600"
+              >
+                <span className="truncate">{channel.name}</span>
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: channel.color }}
+                />
+              </button>
+
+              {/* 16-Step Sequencer Buttons */}
+              <div className="flex items-center gap-1">
+                {steps.map((step) => {
+                  const isCurrentPlayhead = isPlaying && currentStep === step.index;
+                  const isBeatStart = step.index % 4 === 0;
+
                   return (
                     <button
-                      key={stepIdx}
+                      key={step.index}
                       type="button"
+                      aria-label={`${channel.name} step ${step.index + 1}`}
+                      aria-pressed={step.active}
                       onClick={() =>
-                        activePattern && toggleStep(activePattern.id, channel.id, stepIdx)
+                        toggleStep(activePattern.id, channel.id, step.index)
                       }
-                      aria-label={`${channel.name} step ${stepIdx + 1}`}
-                      className={`h-8 w-7 rounded border transition ${
-                        isActive
-                          ? "border-cyan-400 bg-cyan-500/80"
+                      style={{
+                        backgroundColor: step.active ? channel.color : undefined,
+                      }}
+                      className={[
+                        "h-8 w-7 rounded-sm border transition",
+                        isBeatStart && step.index !== 0 ? "ml-1.5" : "",
+                        step.active
+                          ? "border-white/40 shadow-sm"
                           : isBeatStart
-                            ? "border-zinc-700 bg-zinc-800 hover:border-zinc-500"
-                            : "border-zinc-800 bg-zinc-950 hover:border-zinc-600"
-                      }`}
+                            ? "border-zinc-700 bg-zinc-800/90 hover:border-zinc-500"
+                            : "border-zinc-800 bg-zinc-950/80 hover:border-zinc-600",
+                        isCurrentPlayhead
+                          ? "ring-2 ring-white ring-offset-1 ring-offset-zinc-950"
+                          : "",
+                      ].join(" ")}
                     />
                   );
                 })}
