@@ -1,9 +1,7 @@
 import type { SynthParams } from "@prismdaw/shared";
 
 export function midiToFrequency(midi: number): number {
-  // TODO(audio): convert MIDI note number to Hz via 440 * Math.pow(2, (midi - 69) / 12)
-  void midi;
-  return 440;
+  return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
 export class SynthEngine {
@@ -118,20 +116,126 @@ export class SynthEngine {
     osc.stop(time + 0.26);
   }
 
-  triggerPiano(time: number, freqHz: number, durationSec: number, velocity = 0.8): void {
-    // TODO(audio): implement 2-operator FM electric piano graph (carrier + decaying modulator tine)
-    void time;
-    void freqHz;
-    void durationSec;
-    void velocity;
+  triggerPiano(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity = 0.8
+  ): void {
+    const safeDuration = Math.max(0.05, durationSec);
+    const releaseSec = 0.08;
+    const stopTime = time + safeDuration + releaseSec;
+
+    // 1. Carrier oscillator (fundamental pitch)
+    const carrier = this.ctx.createOscillator();
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(freqHz, time);
+
+    // 2. Modulator oscillator (2x harmonic for electric-piano "tine" attack)
+    const modulator = this.ctx.createOscillator();
+    modulator.type = "sine";
+    modulator.frequency.setValueAtTime(freqHz * 2, time);
+
+    // 3. Modulation index envelope (bright attack -> warm sine body)
+    const modGain = this.ctx.createGain();
+    const peakModDepth = freqHz * 1.8 * velocity;
+    modGain.gain.setValueAtTime(peakModDepth, time);
+    modGain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+
+    // 4. Main amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakLevel = Math.max(0.001, velocity * 0.45);
+    ampGain.gain.setValueAtTime(0.001, time);
+    ampGain.gain.linearRampToValueAtTime(peakLevel, time + 0.01); // 10ms soft attack
+    ampGain.gain.exponentialRampToValueAtTime(
+      Math.max(0.001, peakLevel * 0.65),
+      time + safeDuration
+    );
+    ampGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
+
+    // Wire FM graph: modulator -> modGain -> carrier.frequency
+    modulator.connect(modGain);
+    modGain.connect(carrier.frequency);
+
+    // Wire audio output: carrier -> ampGain -> masterGain
+    carrier.connect(ampGain);
+    ampGain.connect(this.masterGain);
+
+    carrier.start(time);
+    modulator.start(time);
+    carrier.stop(stopTime + 0.01);
+    modulator.stop(stopTime + 0.01);
+  }
+  triggerGuitar(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity = 0.85
+  ): void {
+    const safeDuration = Math.max(0.08, durationSec);
+    const releaseSec = 0.07;
+    const stopTime = time + safeDuration + releaseSec;
+
+    const buffer = this.getOrCreateGuitarBuffer(freqHz);
+
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+
+    // Gentle body warmth filter
+    const bodyFilter = this.ctx.createBiquadFilter();
+    bodyFilter.type = "lowpass";
+    bodyFilter.frequency.setValueAtTime(3200, time);
+
+    const ampGain = this.ctx.createGain();
+    const peakLevel = Math.max(0.001, velocity * 0.7);
+    ampGain.gain.setValueAtTime(peakLevel, time);
+    ampGain.gain.setValueAtTime(peakLevel, time + safeDuration);
+    ampGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
+
+    source.connect(bodyFilter);
+    bodyFilter.connect(ampGain);
+    ampGain.connect(this.masterGain);
+
+    source.start(time);
+    source.stop(stopTime + 0.01);
   }
 
-  triggerGuitar(time: number, freqHz: number, durationSec: number, velocity = 0.85): void {
-    // TODO(audio): implement Karplus-Strong plucked-string AudioBuffer synthesis with frequency buffer caching
-    void this.guitarBufferCache;
-    void time;
-    void freqHz;
-    void durationSec;
-    void velocity;
+  private getOrCreateGuitarBuffer(freqHz: number): AudioBuffer {
+    // Round to 0.1 Hz so identical pitches hit the cache reliably
+    const cacheKey = Math.round(freqHz * 10);
+    const cached = this.guitarBufferCache.get(cacheKey);
+    if (cached) return cached;
+
+    const sampleRate = this.ctx.sampleRate;
+    const bufferLength = sampleRate * 2; // 2 seconds max ring time
+    const audioBuffer = this.ctx.createBuffer(1, bufferLength, sampleRate);
+    const output = audioBuffer.getChannelData(0);
+
+    // Delay line length determines fundamental pitch (N = sampleRate / f0)
+    const period = Math.max(2, Math.round(sampleRate / freqHz));
+    const delayLine = new Float32Array(period);
+
+    // Seed delay line with a burst of white noise (the "pluck")
+    for (let i = 0; i < period; i++) {
+      delayLine[i] = Math.random() * 2 - 1;
+    }
+
+    // Two-point averaging lowpass filter + damping factor simulates string energy loss
+    const damping = 0.996;
+    let pointer = 0;
+
+    for (let i = 0; i < bufferLength; i++) {
+      const currentSample = delayLine[pointer] ?? 0;
+      const nextPointer = (pointer + 1) % period;
+      const nextSample = delayLine[nextPointer] ?? 0;
+
+      const filtered = 0.5 * (currentSample + nextSample) * damping;
+      output[i] = currentSample;
+      delayLine[pointer] = filtered;
+      pointer = nextPointer;
+    }
+
+    this.guitarBufferCache.set(cacheKey, audioBuffer);
+    return audioBuffer;
   }
 }

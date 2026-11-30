@@ -21,6 +21,10 @@ function createEmptySteps(length = 16): Step[] {
   }));
 }
 
+function createNoteId(): string {
+  return `note-${crypto.randomUUID().slice(0, 8)}`;
+}
+
 const DEFAULT_CHANNELS: Record<string, Channel> = {
   kick: {
     id: "kick",
@@ -120,8 +124,12 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
       guitar: createEmptySteps(),
     },
     notesByChannel: {
-      // TODO(state): seed a starter 4-note chord/arpeggio in notesByChannel.piano
-      piano: [],
+      piano: [
+        { id: "note-1", midi: 60, startStep: 0, durationSteps: 3, velocity: 0.8 },  // C4
+        { id: "note-2", midi: 64, startStep: 4, durationSteps: 3, velocity: 0.78 }, // E4
+        { id: "note-3", midi: 67, startStep: 8, durationSteps: 3, velocity: 0.82 }, // G4
+        { id: "note-4", midi: 71, startStep: 12, durationSteps: 4, velocity: 0.85 }, // B4
+      ],
       guitar: [],
     },
   },
@@ -146,13 +154,18 @@ export interface JamStoreState {
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
   selectedPianoChannelId: string;
+  lastNoteDurationSteps: number;
   togglePlay: () => void;
   setBpm: (bpm: number) => void;
   setMode: (mode: PlaybackMode) => void;
   setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
   selectPianoChannel: (channelId: string) => void;
-  upsertPianoNote: (patternId: string, channelId: string, note: PianoNote) => void;
+  upsertPianoNote: (
+    patternId: string,
+    channelId: string,
+    note: Omit<PianoNote, "id"> & { id?: string }
+  ) => void;
   deletePianoNote: (patternId: string, channelId: string, noteId: string) => void;
   upsertSongClip: (clip: SongClip) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
@@ -196,7 +209,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
   ],
   chatMessages: [],
   selectedPianoChannelId: "piano",
-
+  lastNoteDurationSteps: 2,
   togglePlay: () =>
     set((state) => {
       const nextPlaying = !state.transport.isPlaying;
@@ -272,24 +285,64 @@ export const useJamStore = create<JamStoreState>((set) => ({
     void clip;
   },
 
-  selectPianoChannel: (channelId) => {
-    // TODO(state): set active melodic channel for the Piano Roll
-    void channelId;
-  },
+  selectPianoChannel: (channelId) =>
+    set((state) => {
+      if (!state.channels[channelId]) return state;
+      return { selectedPianoChannelId: channelId };
+    }),
 
-  upsertPianoNote: (patternId, channelId, note) => {
-    // TODO(state): insert or update PianoNote in patterns[patternId].notesByChannel[channelId]
-    void patternId;
-    void channelId;
-    void note;
-  },
+  upsertPianoNote: (patternId, channelId, note) =>
+    set((state) => {
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+      const resolvedNote: PianoNote = {
+        ...note,
+        id: note.id ?? createNoteId(),
+      };
+      const existingNotes = pattern.notesByChannel[channelId] ?? [];
+      const alreadyExists = existingNotes.some((n) => n.id === resolvedNote.id);
 
-  deletePianoNote: (patternId, channelId, noteId) => {
-    // TODO(state): remove PianoNote by id from patterns[patternId].notesByChannel[channelId]
-    void patternId;
-    void channelId;
-    void noteId;
-  },
+      const updatedNotes = alreadyExists
+        ? existingNotes.map((n) => (n.id === resolvedNote.id ? resolvedNote : n))
+        : [...existingNotes, resolvedNote];
+
+      return {
+        lastNoteDurationSteps: Math.max(1, Math.min(16, note.durationSteps)),
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            notesByChannel: {
+              ...pattern.notesByChannel,
+              [channelId]: updatedNotes,
+            },
+          },
+        },
+      };
+    }),
+
+  deletePianoNote: (patternId, channelId, noteId) =>
+    set((state) => {
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+
+      const existingNotes = pattern.notesByChannel[channelId] ?? [];
+      const updatedNotes = existingNotes.filter((n) => n.id !== noteId);
+
+      // TODO(realtime): emit NOTE_DELETE over JamRoomSocket on Day 5
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            notesByChannel: {
+              ...pattern.notesByChannel,
+              [channelId]: updatedNotes,
+            },
+          },
+        },
+      };
+    }),
 
   updateShaderUniforms: (patch) =>
     set((state) => {

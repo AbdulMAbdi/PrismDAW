@@ -1,5 +1,9 @@
-import { SynthEngine } from "./synthEngine";
-import { LookaheadScheduler, type ScheduledStepEvent } from "./scheduler";
+import { SynthEngine, midiToFrequency } from "./synthEngine";
+import {
+    LookaheadScheduler,
+    secondsPerSixteenth,
+    type ScheduledStepEvent,
+} from "./scheduler";
 import { useJamStore } from "@/store/useJamStore";
 
 let audioCtx: AudioContext | null = null;
@@ -10,7 +14,7 @@ let scheduler: LookaheadScheduler | null = null;
 const visualQueue: ScheduledStepEvent[] = [];
 let rafId: number | null = null;
 
-function startVisualSyncLoop() {
+function startVisualSyncLoop(): void {
     if (rafId !== null) return;
 
     const updatePlayhead = () => {
@@ -28,7 +32,7 @@ function startVisualSyncLoop() {
     rafId = requestAnimationFrame(updatePlayhead);
 }
 
-function stopVisualSyncLoop() {
+function stopVisualSyncLoop(): void {
     if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -36,17 +40,21 @@ function stopVisualSyncLoop() {
     visualQueue.length = 0;
 }
 
-export function getAudioEngine() {
+export function getAudioEngine(): {
+    audioCtx: AudioContext;
+    synth: SynthEngine;
+    scheduler: LookaheadScheduler;
+} {
     if (typeof window === "undefined") {
-        throw new Error("Audio engine can only run in the browser");
+        throw new Error("Audio engine can only be initialized in the browser");
     }
 
-    if (!audioCtx) {
-        audioCtx = new AudioContext();
-        synth = new SynthEngine(audioCtx); // Instantiated once here
+    if (!audioCtx || !synth || !scheduler) {
+        const ctx = new AudioContext();
+        const engine = new SynthEngine(ctx);
 
-        scheduler = new LookaheadScheduler(
-            audioCtx,
+        const loop = new LookaheadScheduler(
+            ctx,
             (event) => {
                 const { channels, patterns, transport } = useJamStore.getState();
                 const activePattern = transport.activePatternId
@@ -54,44 +62,79 @@ export function getAudioEngine() {
                     : undefined;
                 if (!activePattern) return;
 
-                // 1. Trigger active instruments on the hardware audio clock
+                const stepDurationSec = secondsPerSixteenth(transport.bpm);
+
                 for (const [channelId, channel] of Object.entries(channels)) {
                     if (channel.muted) continue;
-                    const step = activePattern.stepsByChannel[channelId]?.[event.step];
-                    if (!step?.active) continue;
 
-                    if (channel.kind === "kick") synth!.triggerKick(event.time, step.velocity);
-                    if (channel.kind === "snare") synth!.triggerSnare(event.time, step.velocity);
-                    if (channel.kind === "hihat") synth!.triggerHiHat(event.time, step.velocity);
-                    if (channel.kind === "synth") synth!.triggerSynthNote(event.time, 220, step.velocity);
+                    // 1. Trigger 16-step Channel Rack hits (drums & default mono synth steps)
+                    const step = activePattern.stepsByChannel[channelId]?.[event.step];
+                    if (step?.active) {
+                        if (channel.kind === "kick") engine.triggerKick(event.time, step.velocity);
+                        if (channel.kind === "snare") engine.triggerSnare(event.time, step.velocity);
+                        if (channel.kind === "hihat") engine.triggerHiHat(event.time, step.velocity);
+                        if (channel.kind === "synth") {
+                            engine.triggerSynthNote(event.time, 220, step.velocity);
+                        }
+                    }
+
+                    // 2. Trigger Piano Roll melodic notes starting on this step
+                    const channelNotes = activePattern.notesByChannel[channelId] ?? [];
+                    for (const note of channelNotes) {
+                        if (note.startStep !== event.step) continue;
+
+                        const freqHz = midiToFrequency(note.midi);
+
+                        // Natural legato ring-over for acoustic/electric instruments
+                        const sustainMultiplier =
+                            channel.kind === "guitar"
+                                ? 1.35
+                                : channel.kind === "piano"
+                                    ? 1.15
+                                    : 1.0;
+
+                        // Subtle forward micro-timing humanization (0 to +6ms so chords feel played)
+                        const humanizeOffsetSec = Math.random() * 0.006;
+                        const playTime = event.time + humanizeOffsetSec;
+                        const durationSec = note.durationSteps * stepDurationSec * sustainMultiplier;
+
+                        if (channel.kind === "piano") {
+                            engine.triggerPiano(playTime, freqHz, durationSec, note.velocity);
+                        } else if (channel.kind === "guitar") {
+                            engine.triggerGuitar(playTime, freqHz, durationSec, note.velocity);
+                        } else if (channel.kind === "synth") {
+                            engine.triggerSynthNote(playTime, freqHz, note.velocity);
+                        }
+                    }
                 }
 
-                // TODO(audio): iterate activePattern.notesByChannel for notes starting on event.step, compute durationSec and freqHz, and trigger piano/guitar/synth
-
-                // 2. Push to visual queue so the UI playhead updates at the exact audible moment
+                // 3. Queue step for visual playhead sync on requestAnimationFrame
                 visualQueue.push(event);
             },
             () => useJamStore.getState().transport.bpm
         );
+
+        audioCtx = ctx;
+        synth = engine;
+        scheduler = loop;
     }
 
-    return { audioCtx, synth: synth!, scheduler: scheduler! };
+    return { audioCtx, synth, scheduler };
 }
 
-// Call this directly from TransportBar's Play/Stop button onClick
-export async function toggleTransportPlayback() {
-    const { audioCtx, scheduler } = getAudioEngine();
+export async function toggleTransportPlayback(): Promise<void> {
+    const { audioCtx: ctx, scheduler: loop } = getAudioEngine();
 
-    if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
+    if (ctx.state === "suspended") {
+        await ctx.resume();
     }
 
     const isCurrentlyPlaying = useJamStore.getState().transport.isPlaying;
     if (isCurrentlyPlaying) {
-        scheduler.stop();
+        loop.stop();
         stopVisualSyncLoop();
     } else {
-        scheduler.start();
+        loop.start();
         startVisualSyncLoop();
     }
 

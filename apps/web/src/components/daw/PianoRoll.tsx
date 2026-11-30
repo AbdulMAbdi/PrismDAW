@@ -1,7 +1,10 @@
 "use client";
 
+import { useRef } from "react";
 import type { ChannelKind } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
+import { getAudioEngine } from "@/audio/engineSingleton";
+import { midiToFrequency } from "@/audio/synthEngine";
 
 const MELODIC_KINDS: readonly ChannelKind[] = ["piano", "guitar", "synth"];
 const STEP_INDICES = Array.from({ length: 16 }, (_, index) => index);
@@ -28,8 +31,18 @@ export function PianoRoll() {
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
   const selectedPianoChannelId = useJamStore((s) => s.selectedPianoChannelId);
 
+  const selectPianoChannel = useJamStore((s) => s.selectPianoChannel);
+  const upsertPianoNote = useJamStore((s) => s.upsertPianoNote);
+  const deletePianoNote = useJamStore((s) => s.deletePianoNote);
+  const lastNoteDurationSteps = useJamStore((s) => s.lastNoteDurationSteps);
+
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const justDraggedRef = useRef(false);
+
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
-  const melodicChannels = Object.values(channels).filter((ch) => MELODIC_KINDS.includes(ch.kind));
+  const melodicChannels = Object.values(channels).filter((ch) =>
+    MELODIC_KINDS.includes(ch.kind),
+  );
   const selectedChannel = channels[selectedPianoChannelId] ?? melodicChannels[0];
   const notes =
     activePattern && selectedChannel
@@ -37,47 +50,108 @@ export function PianoRoll() {
       : [];
 
   const handleSelectChannel = (channelId: string) => {
-    // TODO(ui): call selectPianoChannel(channelId) to switch active Piano Roll instrument
-    void channelId;
+    selectPianoChannel(channelId);
   };
 
   const handleClearNotes = () => {
-    // TODO(ui): delete all notes for activePattern and selectedChannel via deletePianoNote
+    if (!activePattern || !selectedChannel) return;
+    for (const note of notes) {
+      deletePianoNote(activePattern.id, selectedChannel.id, note.id);
+    }
   };
 
-  const handleAuditionPitch = (midi: number) => {
-    // TODO(ui): audition pitch row via SynthEngine (piano/guitar/synth) on key press
-    void midi;
+  const handleAuditionPitch = async (midi: number) => {
+    if (!selectedChannel) return;
+
+    const { audioCtx, synth } = getAudioEngine();
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
+
+    const now = audioCtx.currentTime;
+    const freqHz = midiToFrequency(midi);
+
+    if (selectedChannel.kind === "piano") {
+      synth.triggerPiano(now, freqHz, 0.35, 0.8);
+    } else if (selectedChannel.kind === "guitar") {
+      synth.triggerGuitar(now, freqHz, 0.45, 0.85);
+    } else {
+      synth.triggerSynthNote(now, freqHz, 0.8);
+    }
   };
 
-  const handleCellClick = (midi: number, stepIndex: number) => {
-    // TODO(ui): place or toggle a PianoNote via upsertPianoNote / deletePianoNote and audition note
-    void midi;
-    void stepIndex;
+  const handleCellClick = async (midi: number, stepIndex: number) => {
+    if (!activePattern || !selectedChannel) return;
+
+    upsertPianoNote(activePattern.id, selectedChannel.id, {
+      midi,
+      startStep: stepIndex,
+      durationSteps: Math.min(lastNoteDurationSteps, 16 - stepIndex),
+      velocity: 0.85,
+    });
+    await handleAuditionPitch(midi);
   };
 
-  const handleResizeNoteStart = (noteId: string) => {
-    // TODO(ui): support horizontal drag resizing of PianoNote durationSteps
-    void noteId;
+  const handleResizeNoteStart = (noteId: string, startClientX: number) => {
+    if (!activePattern || !selectedChannel) return;
+
+    const targetNote = notes.find((n) => n.id === noteId);
+    if (!targetNote) return;
+
+    const patternId = activePattern.id;
+    const channelId = selectedChannel.id;
+    const initialDuration = targetNote.durationSteps;
+    const maxDuration = 16 - targetNote.startStep;
+
+    const gridWidth = gridRef.current?.getBoundingClientRect().width ?? 680;
+    const stepWidthPx = Math.max(16, (gridWidth - 64) / 16);
+
+    justDraggedRef.current = false;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaPx = moveEvent.clientX - startClientX;
+      const deltaSteps = Math.round(deltaPx / stepWidthPx);
+      const nextDuration = Math.max(
+        1,
+        Math.min(maxDuration, initialDuration + deltaSteps),
+      );
+
+      if (nextDuration !== initialDuration) {
+        justDraggedRef.current = true;
+      }
+
+      upsertPianoNote(patternId, channelId, {
+        ...targetNote,
+        durationSteps: nextDuration,
+      });
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
   };
 
   const handleDeleteNote = (noteId: string) => {
-    // TODO(ui): remove clicked/right-clicked PianoNote via deletePianoNote
-    void noteId;
+    if (!activePattern || !selectedChannel) return;
+    deletePianoNote(activePattern.id, selectedChannel.id, noteId);
   };
 
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4">
+    <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4 select-none">
+      {/* Header & Melodic Channel Switcher */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div>
-            <h2 className="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-              Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
-            </h2>
-            <p className="text-xs text-zinc-400">
-              C3–B4 (2 octaves) &middot; {notes.length} note(s)
-            </p>
-          </div>
+        <div>
+          <h2 className="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+            Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
+          </h2>
+          <p className="text-xs text-zinc-400">
+            C3–B4 (2 octaves) &middot; {notes.length} note(s) &middot; Drag note to
+            resize, click to remove
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -89,11 +163,10 @@ export function PianoRoll() {
                   key={channel.id}
                   type="button"
                   onClick={() => handleSelectChannel(channel.id)}
-                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 transition ${
-                    isSelected
-                      ? "bg-zinc-800 text-zinc-100"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
+                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 transition ${isSelected
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200"
+                    }`}
                 >
                   <span
                     className="h-2 w-2 rounded-full"
@@ -115,10 +188,14 @@ export function PianoRoll() {
         </div>
       </div>
 
+      {/* Scrollable 2-Octave Piano Grid */}
       <div className="max-h-80 overflow-auto rounded-md border border-zinc-800 bg-zinc-950">
         <div className="min-w-[680px]">
           {/* Step Column Header */}
-          <div className="sticky top-0 z-10 grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-800 bg-zinc-900/95 text-[10px] font-mono text-zinc-400">
+          <div
+            ref={gridRef}
+            className="sticky top-0 z-10 grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-800 bg-zinc-900/95 text-[10px] font-mono text-zinc-400"
+          >
             <div className="border-r border-zinc-800 px-2 py-1.5 text-center">Pitch</div>
             {STEP_INDICES.map((stepIdx) => {
               const isBeatStart = stepIdx % 4 === 0;
@@ -126,13 +203,12 @@ export function PianoRoll() {
               return (
                 <div
                   key={stepIdx}
-                  className={`border-r border-zinc-800/70 py-1.5 text-center ${
-                    isPlayhead
-                      ? "bg-cyan-500/20 font-semibold text-cyan-300"
-                      : isBeatStart
-                        ? "bg-zinc-800/40 text-zinc-200"
-                        : ""
-                  }`}
+                  className={`border-r border-zinc-800/70 py-1.5 text-center ${isPlayhead
+                    ? "bg-cyan-500/20 font-semibold text-cyan-300"
+                    : isBeatStart
+                      ? "bg-zinc-800/40 text-zinc-200"
+                      : ""
+                    }`}
                 >
                   {stepIdx + 1}
                 </div>
@@ -146,19 +222,20 @@ export function PianoRoll() {
               key={row.midi}
               className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-900"
             >
+              {/* Left Piano Key Audition Button */}
               <button
                 type="button"
-                onClick={() => handleAuditionPitch(row.midi)}
-                className={`flex h-6 items-center justify-between border-r border-zinc-800 px-2 font-mono text-[10px] transition hover:bg-cyan-500/20 ${
-                  row.isBlackKey
-                    ? "bg-zinc-950 text-zinc-500"
-                    : "bg-zinc-900/80 text-zinc-300"
-                }`}
+                onClick={() => void handleAuditionPitch(row.midi)}
+                className={`flex h-6 items-center justify-between border-r border-zinc-800 px-2 font-mono text-[10px] transition hover:bg-cyan-500/20 ${row.isBlackKey
+                  ? "bg-zinc-950 text-zinc-500"
+                  : "bg-zinc-900/80 text-zinc-300"
+                  }`}
               >
                 <span>{row.label}</span>
                 <span className="text-[9px] text-zinc-600">{row.midi}</span>
               </button>
 
+              {/* 16 Step Cells */}
               {STEP_INDICES.map((stepIdx) => {
                 const isBeatStart = stepIdx % 4 === 0;
                 const isPlayhead = isPlaying && currentStep === stepIdx;
@@ -168,33 +245,55 @@ export function PianoRoll() {
                     stepIdx >= n.startStep &&
                     stepIdx < n.startStep + n.durationSteps,
                 );
+                const isNoteStart = activeNote?.startStep === stepIdx;
+                const isNoteEnd =
+                  activeNote !== undefined &&
+                  stepIdx === activeNote.startStep + activeNote.durationSteps - 1;
 
                 return (
                   <button
                     key={stepIdx}
                     type="button"
                     aria-label={`${row.label} step ${stepIdx + 1}`}
-                    onClick={() =>
-                      activeNote
-                        ? handleDeleteNote(activeNote.id)
-                        : handleCellClick(row.midi, stepIdx)
+                    onClick={() => {
+                      if (justDraggedRef.current) {
+                        justDraggedRef.current = false;
+                        return;
+                      }
+                      if (activeNote) {
+                        handleDeleteNote(activeNote.id);
+                      } else {
+                        void handleCellClick(row.midi, stepIdx);
+                      }
+                    }}
+                    onMouseDown={(e) =>
+                      activeNote && handleResizeNoteStart(activeNote.id, e.clientX)
                     }
-                    onMouseDown={() => activeNote && handleResizeNoteStart(activeNote.id)}
                     style={{
                       backgroundColor: activeNote ? selectedChannel?.color : undefined,
                     }}
-                    className={`h-6 border-r border-zinc-900/90 transition ${
-                      activeNote
-                        ? "border-white/30 opacity-90"
-                        : isPlayhead
+                    className={`h-6 text-[9px] font-bold text-zinc-950 transition ${activeNote
+                      ? [
+                        "cursor-ew-resize opacity-95",
+                        isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
+                        isNoteEnd
+                          ? "rounded-r-sm border-r border-white/40"
+                          : "border-r border-black/15",
+                      ].join(" ")
+                      : [
+                        "border-r border-zinc-900/90",
+                        isPlayhead
                           ? "bg-cyan-500/10"
                           : row.isBlackKey
                             ? "bg-zinc-950 hover:bg-zinc-800/70"
                             : isBeatStart
                               ? "bg-zinc-900/50 hover:bg-zinc-800/70"
-                              : "bg-zinc-900/25 hover:bg-zinc-800/70"
-                    }`}
-                  />
+                              : "bg-zinc-900/25 hover:bg-zinc-800/70",
+                      ].join(" ")
+                      }`}
+                  >
+                    {isNoteStart ? row.label : null}
+                  </button>
                 );
               })}
             </div>

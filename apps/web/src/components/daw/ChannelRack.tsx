@@ -3,6 +3,7 @@
 import type { Channel } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 import { getAudioEngine } from "@/audio/engineSingleton";
+import { midiToFrequency } from "@/audio/synthEngine";
 
 export function ChannelRack() {
   const channels = useJamStore((s) => s.channels);
@@ -11,6 +12,8 @@ export function ChannelRack() {
   const currentStep = useJamStore((s) => s.transport.currentStep);
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
   const toggleStep = useJamStore((s) => s.toggleStep);
+  const selectedPianoChannelId = useJamStore((s) => s.selectedPianoChannelId);
+  const selectPianoChannel = useJamStore((s) => s.selectPianoChannel);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   if (!activePattern) {
@@ -28,10 +31,14 @@ export function ChannelRack() {
     }
 
     const now = audioCtx.currentTime;
+    const c4Hz = midiToFrequency(60);
+
     if (channel.kind === "kick") synth.triggerKick(now, 0.9);
     if (channel.kind === "snare") synth.triggerSnare(now, 0.9);
     if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9);
     if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.85);
+    if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85);
+    if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85);
     // TODO(audio): audition piano and guitar C4 notes on label click
   };
 
@@ -75,8 +82,11 @@ export function ChannelRack() {
                 {isMelodic ? (
                   <button
                     type="button"
-                    onClick={() => handleOpenPianoRoll(channel.id)}
-                    className="shrink-0 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-2 text-[10px] font-medium text-cyan-300 transition hover:border-cyan-500 hover:bg-zinc-900"
+                    onClick={() => selectPianoChannel(channel.id)}
+                    className={`rounded border px-2 py-1.5 text-[10px] font-semibold uppercase transition ${selectedPianoChannelId === channel.id
+                      ? "border-violet-500 bg-violet-500/20 text-violet-200"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
+                      }`}
                   >
                     Piano Roll
                   </button>

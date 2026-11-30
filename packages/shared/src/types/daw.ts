@@ -44,6 +44,8 @@ export interface PianoNote {
   velocity: number; // 0..1
 }
 
+export type PianoNoteInput = Omit<PianoNote, "id"> & { id?: string };
+
 export interface Pattern {
   id: string;
   name: string;
