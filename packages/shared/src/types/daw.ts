@@ -1,6 +1,6 @@
 export type PlaybackMode = "pattern" | "song";
 
-export type ChannelKind = "kick" | "snare" | "hihat" | "synth";
+export type ChannelKind = "kick" | "snare" | "hihat" | "synth" | "piano" | "guitar";
 
 export type SynthWaveform = "sine" | "triangle" | "sawtooth" | "square";
 
@@ -36,12 +36,21 @@ export interface Channel {
   synthParams?: SynthParams;
 }
 
+export interface PianoNote {
+  id: string;
+  midi: number; // 48 (C3) to 71 (B4)
+  startStep: number; // 0..15
+  durationSteps: number; // 1..16
+  velocity: number; // 0..1
+}
+
 export interface Pattern {
   id: string;
   name: string;
   color: string;
   lengthSteps: number;
   stepsByChannel: Record<string, Step[]>;
+  notesByChannel: Record<string, PianoNote[]>;
   lockedByUserId: string | null;
 }
 

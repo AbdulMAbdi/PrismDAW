@@ -1,4 +1,4 @@
-import type { Channel, Pattern, SongClip, TransportState } from "./daw";
+import type { Channel, Pattern, PianoNote, SongClip, TransportState } from "./daw";
 import type { ShaderUniforms } from "./shader";
 
 export type UserRole = "HOST" | "PERFORMER" | "SPECTATOR";
@@ -56,6 +56,8 @@ export type ClientMessage =
       velocity?: number;
     }
   | { type: "PATTERN_UPSERT"; pattern: Pattern }
+  | { type: "NOTE_UPSERT"; patternId: string; channelId: string; note: PianoNote }
+  | { type: "NOTE_DELETE"; patternId: string; channelId: string; noteId: string }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; clipId: string }
   | { type: "TRANSPORT_UPDATE"; patch: Partial<TransportState> }
@@ -87,6 +89,22 @@ export type ServerMessage =
       velocity?: number;
     }
   | { type: "PATTERN_UPSERTED"; seq: number; actorId: string; pattern: Pattern }
+  | {
+      type: "NOTE_UPSERT";
+      seq: number;
+      actorId: string;
+      patternId: string;
+      channelId: string;
+      note: PianoNote;
+    }
+  | {
+      type: "NOTE_DELETE";
+      seq: number;
+      actorId: string;
+      patternId: string;
+      channelId: string;
+      noteId: string;
+    }
   | { type: "SONG_CLIP_UPSERTED"; seq: number; actorId: string; clip: SongClip }
   | { type: "SONG_CLIP_DELETED"; seq: number; actorId: string; clipId: string }
   | { type: "TRANSPORT_UPDATED"; seq: number; actorId: string; patch: Partial<TransportState> }

@@ -66,6 +66,8 @@ export function getAudioEngine() {
                     if (channel.kind === "synth") synth!.triggerSynthNote(event.time, 220, step.velocity);
                 }
 
+                // TODO(audio): iterate activePattern.notesByChannel for notes starting on event.step, compute durationSec and freqHz, and trigger piano/guitar/synth
+
                 // 2. Push to visual queue so the UI playhead updates at the exact audible moment
                 visualQueue.push(event);
             },

@@ -1,10 +1,17 @@
 import type { SynthParams } from "@prismdaw/shared";
 
+export function midiToFrequency(midi: number): number {
+  // TODO(audio): convert MIDI note number to Hz via 440 * Math.pow(2, (midi - 69) / 12)
+  void midi;
+  return 440;
+}
+
 export class SynthEngine {
   private ctx: BaseAudioContext;
   public masterGain: GainNode;
   private compressor: DynamicsCompressorNode;
   private noiseBuffer: AudioBuffer;
+  private guitarBufferCache = new Map<number, AudioBuffer>();
 
   constructor(ctx: BaseAudioContext) {
     this.ctx = ctx;
@@ -109,5 +116,22 @@ export class SynthEngine {
 
     osc.start(time);
     osc.stop(time + 0.26);
+  }
+
+  triggerPiano(time: number, freqHz: number, durationSec: number, velocity = 0.8): void {
+    // TODO(audio): implement 2-operator FM electric piano graph (carrier + decaying modulator tine)
+    void time;
+    void freqHz;
+    void durationSec;
+    void velocity;
+  }
+
+  triggerGuitar(time: number, freqHz: number, durationSec: number, velocity = 0.85): void {
+    // TODO(audio): implement Karplus-Strong plucked-string AudioBuffer synthesis with frequency buffer caching
+    void this.guitarBufferCache;
+    void time;
+    void freqHz;
+    void durationSec;
+    void velocity;
   }
 }

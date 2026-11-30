@@ -50,6 +50,8 @@ export class JamRoomDO extends DurableObject<Env> {
         break;
       case "PATTERN_STEP_TOGGLE":
       case "PATTERN_UPSERT":
+      case "NOTE_UPSERT":
+      case "NOTE_DELETE":
       case "SONG_CLIP_UPSERT":
       case "SONG_CLIP_DELETE":
       case "TRANSPORT_UPDATE":

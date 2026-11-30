@@ -3,6 +3,7 @@ import type {
   Channel,
   ChatMessage,
   Pattern,
+  PianoNote,
   PlaybackMode,
   PresenceUser,
   ServerMessage,
@@ -72,6 +73,26 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
       gain: 0.75,
     },
   },
+  piano: {
+    id: "piano",
+    name: "Prism Keys",
+    kind: "piano",
+    color: "#38bdf8",
+    volume: 0.8,
+    pan: -0.1,
+    muted: false,
+    solo: false,
+  },
+  guitar: {
+    id: "guitar",
+    name: "Nylon Pluck",
+    kind: "guitar",
+    color: "#fb923c",
+    volume: 0.8,
+    pan: 0.1,
+    muted: false,
+    solo: false,
+  },
 };
 
 function createSeededSteps(activeIndices: number[], length = 16): Step[] {
@@ -95,6 +116,13 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
       snare: createSeededSteps([4, 12]),
       hihat: createSeededSteps([0, 2, 4, 6, 8, 10, 12, 14]),
       synth: createSeededSteps([0, 3, 7, 10, 14]),
+      piano: createEmptySteps(),
+      guitar: createEmptySteps(),
+    },
+    notesByChannel: {
+      // TODO(state): seed a starter 4-note chord/arpeggio in notesByChannel.piano
+      piano: [],
+      guitar: [],
     },
   },
 };
@@ -117,11 +145,15 @@ export interface JamStoreState {
   shaderUniforms: ShaderUniforms;
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
+  selectedPianoChannelId: string;
   togglePlay: () => void;
   setBpm: (bpm: number) => void;
   setMode: (mode: PlaybackMode) => void;
   setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
+  selectPianoChannel: (channelId: string) => void;
+  upsertPianoNote: (patternId: string, channelId: string, note: PianoNote) => void;
+  deletePianoNote: (patternId: string, channelId: string, noteId: string) => void;
   upsertSongClip: (clip: SongClip) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
@@ -163,6 +195,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
     },
   ],
   chatMessages: [],
+  selectedPianoChannelId: "piano",
 
   togglePlay: () =>
     set((state) => {
@@ -237,6 +270,25 @@ export const useJamStore = create<JamStoreState>((set) => ({
   upsertSongClip: (clip) => {
     // TODO(state): validate track/bar placement and emit SONG_CLIP_UPSERT
     void clip;
+  },
+
+  selectPianoChannel: (channelId) => {
+    // TODO(state): set active melodic channel for the Piano Roll
+    void channelId;
+  },
+
+  upsertPianoNote: (patternId, channelId, note) => {
+    // TODO(state): insert or update PianoNote in patterns[patternId].notesByChannel[channelId]
+    void patternId;
+    void channelId;
+    void note;
+  },
+
+  deletePianoNote: (patternId, channelId, noteId) => {
+    // TODO(state): remove PianoNote by id from patterns[patternId].notesByChannel[channelId]
+    void patternId;
+    void channelId;
+    void noteId;
   },
 
   updateShaderUniforms: (patch) =>

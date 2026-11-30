@@ -32,6 +32,12 @@ export function ChannelRack() {
     if (channel.kind === "snare") synth.triggerSnare(now, 0.9);
     if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9);
     if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.85);
+    // TODO(audio): audition piano and guitar C4 notes on label click
+  };
+
+  const handleOpenPianoRoll = (channelId: string) => {
+    // TODO(ui): call selectPianoChannel(channel.id)
+    void channelId;
   };
 
   return (
@@ -48,21 +54,34 @@ export function ChannelRack() {
       <div className="space-y-2 overflow-x-auto">
         {Object.values(channels).map((channel) => {
           const steps = activePattern.stepsByChannel[channel.id] ?? [];
+          const isMelodic =
+            channel.kind === "piano" || channel.kind === "guitar" || channel.kind === "synth";
 
           return (
             <div key={channel.id} className="flex items-center gap-3">
               {/* Instrument Label / Preview Trigger */}
-              <button
-                type="button"
-                onClick={() => handlePreviewChannel(channel)}
-                className="flex w-32 shrink-0 items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-3 py-2 text-left text-xs font-medium text-zinc-100 transition hover:border-zinc-600"
-              >
-                <span className="truncate">{channel.name}</span>
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: channel.color }}
-                />
-              </button>
+              <div className="flex w-48 shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handlePreviewChannel(channel)}
+                  className="flex min-w-0 flex-1 items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-3 py-2 text-left text-xs font-medium text-zinc-100 transition hover:border-zinc-600"
+                >
+                  <span className="truncate">{channel.name}</span>
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: channel.color }}
+                  />
+                </button>
+                {isMelodic ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPianoRoll(channel.id)}
+                    className="shrink-0 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-2 text-[10px] font-medium text-cyan-300 transition hover:border-cyan-500 hover:bg-zinc-900"
+                  >
+                    Piano Roll
+                  </button>
+                ) : null}
+              </div>
 
               {/* 16-Step Sequencer Buttons */}
               <div className="flex items-center gap-1">
