@@ -19,14 +19,24 @@ const SCALE_MODES = [
 ] as const;
 type ScaleMode = (typeof SCALE_MODES)[number];
 
+const SCALE_INTERVALS: Record<Exclude<ScaleMode, "Piano Keys (B/W)">, readonly number[]> = {
+  Major: [0, 2, 4, 5, 7, 9, 11],
+  "Natural Minor": [0, 2, 3, 5, 7, 8, 10],
+  "Major Pentatonic": [0, 2, 4, 7, 9],
+  "Minor Pentatonic": [0, 3, 5, 7, 10],
+  Dorian: [0, 2, 3, 5, 7, 9, 10],
+};
+
 // 2 octaves from B4 (MIDI 71) down to C3 (MIDI 48)
 const PITCH_ROWS = Array.from({ length: 24 }, (_, idx) => {
   const midi = 71 - idx;
-  const noteName = NOTE_NAMES[midi % 12] ?? "C";
+  const pitchClass = midi % 12;
+  const noteName = NOTE_NAMES[pitchClass] ?? "C";
   const octave = Math.floor(midi / 12) - 1;
   const isBlackKey = noteName.includes("#");
   return {
     midi,
+    pitchClass,
     label: `${noteName}${octave}`,
     isBlackKey,
   };
@@ -62,7 +72,33 @@ export function PianoRoll() {
       : [];
 
   // TODO(ui): collect notes from other melodic channels in activePattern.notesByChannel and render faded non-blocking (pointer-events-none) notes in each instrument's color
-  // TODO(ui): compute in-scale and root pitch classes to shade Piano Roll rows
+  const rootPitchClass = NOTE_NAMES.indexOf(scaleRoot);
+
+  const isInScale = (pitchClass: number, isBlackKey: boolean): boolean => {
+    if (scaleMode === "Piano Keys (B/W)") {
+      return !isBlackKey;
+    }
+    const intervals = SCALE_INTERVALS[scaleMode];
+    const semitoneOffset = (pitchClass - rootPitchClass + 12) % 12;
+    return intervals.includes(semitoneOffset);
+  };
+
+  const isRootPitch = (pitchClass: number): boolean => {
+    if (scaleMode === "Piano Keys (B/W)") return false;
+    return pitchClass === rootPitchClass;
+  };
+
+  const ghostNotes =
+    activePattern && selectedChannel && showGhostNotes
+      ? melodicChannels
+        .filter((ch) => ch.id !== selectedChannel.id)
+        .flatMap((ch) =>
+          (activePattern.notesByChannel[ch.id] ?? []).map((note) => ({
+            ...note,
+            ghostColor: ch.color,
+          })),
+        )
+      : [];
 
   const handleSelectChannel = (channelId: string) => {
     selectPianoChannel(channelId);
@@ -196,11 +232,10 @@ export function PianoRoll() {
           <button
             type="button"
             onClick={() => setShowGhostNotes((prev) => !prev)}
-            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-              showGhostNotes
-                ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-200"
-                : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-            }`}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${showGhostNotes
+              ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-200"
+              : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+              }`}
           >
             Ghost Notes: {showGhostNotes ? "On" : "Off"}
           </button>
@@ -270,87 +305,114 @@ export function PianoRoll() {
           </div>
 
           {/* 2-Octave Pitch Rows (B4 down to C3) */}
-          {PITCH_ROWS.map((row) => (
-            <div
-              key={row.midi}
-              className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-900"
-            >
-              {/* Left Piano Key Audition Button */}
-              <button
-                type="button"
-                onClick={() => void handleAuditionPitch(row.midi)}
-                className={`flex h-6 items-center justify-between border-r border-zinc-800 px-2 font-mono text-[10px] transition hover:bg-cyan-500/20 ${row.isBlackKey
-                  ? "bg-zinc-950 text-zinc-500"
-                  : "bg-zinc-900/80 text-zinc-300"
-                  }`}
+          {PITCH_ROWS.map((row) => {
+            const inScale = isInScale(row.pitchClass, row.isBlackKey);
+            const isRoot = isRootPitch(row.pitchClass);
+
+            return (
+              <div
+                key={row.midi}
+                className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-900"
               >
-                <span>{row.label}</span>
-                <span className="text-[9px] text-zinc-600">{row.midi}</span>
-              </button>
+                {/* Left Piano Key Audition Button */}
+                <button
+                  type="button"
+                  onClick={() => void handleAuditionPitch(row.midi)}
+                  className={`flex h-6 items-center justify-between border-r border-zinc-800 px-2 font-mono text-[10px] transition hover:bg-cyan-500/20 ${isRoot
+                    ? "bg-amber-500/15 font-semibold text-amber-200"
+                    : inScale
+                      ? "bg-zinc-900/80 text-zinc-300"
+                      : "bg-zinc-950 text-zinc-500"
+                    }`}
+                >
+                  <span>{row.label}</span>
+                  <span className="text-[9px] text-zinc-600">{row.midi}</span>
+                </button>
 
-              {/* 16 Step Cells */}
-              {STEP_INDICES.map((stepIdx) => {
-                const isBeatStart = stepIdx % 4 === 0;
-                const isPlayhead = isPlaying && currentStep === stepIdx;
-                const activeNote = notes.find(
-                  (n) =>
-                    n.midi === row.midi &&
-                    stepIdx >= n.startStep &&
-                    stepIdx < n.startStep + n.durationSteps,
-                );
-                const isNoteStart = activeNote?.startStep === stepIdx;
-                const isNoteEnd =
-                  activeNote !== undefined &&
-                  stepIdx === activeNote.startStep + activeNote.durationSteps - 1;
+                {/* 16 Step Cells */}
+                {STEP_INDICES.map((stepIdx) => {
+                  const isBeatStart = stepIdx % 4 === 0;
+                  const isPlayhead = isPlaying && currentStep === stepIdx;
+                  const activeNote = notes.find(
+                    (n) =>
+                      n.midi === row.midi &&
+                      stepIdx >= n.startStep &&
+                      stepIdx < n.startStep + n.durationSteps,
+                  );
+                  const isNoteStart = activeNote?.startStep === stepIdx;
+                  const isNoteEnd =
+                    activeNote !== undefined &&
+                    stepIdx === activeNote.startStep + activeNote.durationSteps - 1;
 
-                return (
-                  <button
-                    key={stepIdx}
-                    type="button"
-                    aria-label={`${row.label} step ${stepIdx + 1}`}
-                    onClick={() => {
-                      if (justDraggedRef.current) {
-                        justDraggedRef.current = false;
-                        return;
+                  const ghostNote = !activeNote
+                    ? ghostNotes.find(
+                      (gn) =>
+                        gn.midi === row.midi &&
+                        stepIdx >= gn.startStep &&
+                        stepIdx < gn.startStep + gn.durationSteps,
+                    )
+                    : undefined;
+
+                  const cellBackgroundColor = activeNote
+                    ? selectedChannel?.color
+                    : ghostNote
+                      ? ghostNote.ghostColor
+                      : undefined;
+
+                  return (
+                    <button
+                      key={stepIdx}
+                      type="button"
+                      aria-label={`${row.label} step ${stepIdx + 1}`}
+                      onClick={() => {
+                        if (justDraggedRef.current) {
+                          justDraggedRef.current = false;
+                          return;
+                        }
+                        if (activeNote) {
+                          handleDeleteNote(activeNote.id);
+                        } else {
+                          void handleCellClick(row.midi, stepIdx);
+                        }
+                      }}
+                      onMouseDown={(e) =>
+                        activeNote && handleResizeNoteStart(activeNote.id, e.clientX)
                       }
-                      if (activeNote) {
-                        handleDeleteNote(activeNote.id);
-                      } else {
-                        void handleCellClick(row.midi, stepIdx);
-                      }
-                    }}
-                    onMouseDown={(e) =>
-                      activeNote && handleResizeNoteStart(activeNote.id, e.clientX)
-                    }
-                    style={{
-                      backgroundColor: activeNote ? selectedChannel?.color : undefined,
-                    }}
-                    className={`h-6 text-[9px] font-bold text-zinc-950 transition ${activeNote
-                      ? [
-                        "cursor-ew-resize opacity-95",
-                        isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
-                        isNoteEnd
-                          ? "rounded-r-sm border-r border-white/40"
-                          : "border-r border-black/15",
-                      ].join(" ")
-                      : [
-                        "border-r border-zinc-900/90",
-                        isPlayhead
-                          ? "bg-cyan-500/10"
-                          : row.isBlackKey
-                            ? "bg-zinc-950 hover:bg-zinc-800/70"
-                            : isBeatStart
-                              ? "bg-zinc-900/50 hover:bg-zinc-800/70"
-                              : "bg-zinc-900/25 hover:bg-zinc-800/70",
-                      ].join(" ")
-                      }`}
-                  >
-                    {isNoteStart ? row.label : null}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+                      style={{
+                        backgroundColor: cellBackgroundColor,
+                        opacity: activeNote ? 0.95 : ghostNote ? 0.25 : undefined,
+                      }}
+                      className={`h-6 text-[9px] font-bold transition ${activeNote
+                        ? [
+                          "cursor-ew-resize text-zinc-950",
+                          isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
+                          isNoteEnd
+                            ? "rounded-r-sm border-r border-white/40"
+                            : "border-r border-black/15",
+                        ].join(" ")
+                        : ghostNote
+                          ? "pointer-events-none border-r border-black/20 text-white/70"
+                          : [
+                            "border-r border-zinc-900/90",
+                            isPlayhead
+                              ? "bg-cyan-500/10"
+                              : isRoot
+                                ? "bg-amber-500/10 hover:bg-zinc-800/70"
+                                : inScale
+                                  ? isBeatStart
+                                    ? "bg-zinc-900/50 hover:bg-zinc-800/70"
+                                    : "bg-zinc-900/25 hover:bg-zinc-800/70"
+                                  : "bg-zinc-950 hover:bg-zinc-800/70",
+                          ].join(" ")
+                        }`}
+                    >
+                      {isNoteStart ? row.label : null}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </div>
       </div>
     </section>

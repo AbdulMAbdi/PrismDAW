@@ -1,3 +1,4 @@
+import type { Channel, Pattern } from "@prismdaw/shared";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
     LookaheadScheduler,
@@ -9,10 +10,96 @@ import { useJamStore } from "@/store/useJamStore";
 let audioCtx: AudioContext | null = null;
 let synth: SynthEngine | null = null;
 let scheduler: LookaheadScheduler | null = null;
+let songStepCounter = 0;
 
 // Queue of scheduled steps waiting for AudioContext.currentTime to catch up
 const visualQueue: ScheduledStepEvent[] = [];
 let rafId: number | null = null;
+
+function resetSongPlayback() {
+    songStepCounter = 0;
+}
+
+function schedulePatternAtStep(
+    synthEngine: SynthEngine,
+    pattern: Pattern,
+    channels: Record<string, Channel>,
+    stepInBar: number,
+    eventTime: number,
+    stepDurationSec: number,
+    visualStepIndex: number,
+): void {
+    const allChannels = Object.values(channels);
+    const anySoloed = allChannels.some((ch) => ch.solo);
+
+    const isChannelAudible = (ch: Channel): boolean => {
+        if (ch.muted) return false;
+        if (anySoloed) return ch.solo;
+        return true;
+    };
+
+    // 1. Step sequencer channels (drums & step-triggered synth)
+    for (const channel of allChannels) {
+        if (!isChannelAudible(channel)) continue;
+
+        const steps = pattern.stepsByChannel[channel.id];
+        const step = steps?.[stepInBar];
+        if (!step?.active) continue;
+
+        const jitterSec = Math.random() * 0.006;
+        const playTime = eventTime + jitterSec;
+        const velocity = step.velocity * channel.volume;
+
+        if (channel.kind === "kick") {
+            synthEngine.triggerKick(playTime, velocity);
+        } else if (channel.kind === "snare") {
+            synthEngine.triggerSnare(playTime, velocity);
+        } else if (channel.kind === "hihat") {
+            synthEngine.triggerHiHat(playTime, velocity);
+        } else if (channel.kind === "synth") {
+            synthEngine.triggerSynthNote(playTime, 220, velocity);
+        }
+    }
+
+    // 2. Melodic Piano Roll notes starting at stepInBar
+    for (const channel of allChannels) {
+        if (!isChannelAudible(channel)) continue;
+        if (channel.kind !== "piano" && channel.kind !== "guitar" && channel.kind !== "synth") {
+            continue;
+        }
+
+        const notes = pattern.notesByChannel[channel.id] ?? [];
+        for (const note of notes) {
+            if (note.startStep !== stepInBar) continue;
+
+            const freqHz = midiToFrequency(note.midi);
+            const sustainMultiplier =
+                channel.kind === "guitar"
+                    ? 1.35
+                    : channel.kind === "piano"
+                        ? 1.15
+                        : 1.0;
+
+            const jitterSec = Math.random() * 0.006;
+            const playTime = eventTime + jitterSec;
+            const durationSec = note.durationSteps * stepDurationSec * sustainMultiplier;
+
+            if (channel.kind === "piano") {
+                synthEngine.triggerPiano(playTime, freqHz, durationSec, note.velocity * channel.volume);
+            } else if (channel.kind === "guitar") {
+                synthEngine.triggerGuitar(playTime, freqHz, durationSec, note.velocity * channel.volume);
+            } else if (channel.kind === "synth") {
+                synthEngine.triggerSynthNote(playTime, freqHz, note.velocity * channel.volume);
+            }
+        }
+    }
+
+    // 3. Queue UI playhead highlight for requestAnimationFrame consumption
+    visualQueue.push({
+        time: eventTime,
+        step: visualStepIndex,
+    });
+}
 
 function startVisualSyncLoop(): void {
     if (rafId !== null) return;
@@ -56,63 +143,81 @@ export function getAudioEngine(): {
         const loop = new LookaheadScheduler(
             ctx,
             (event) => {
-                const { channels, patterns, transport } = useJamStore.getState();
-                // TODO(audio): check transport.playbackMode ("pattern" vs "song") and resolve active pattern/clips for the current bar and step
-                const activePattern = transport.activePatternId
-                    ? patterns[transport.activePatternId]
-                    : undefined;
-                if (!activePattern) return;
+                const { transport, patterns, songClips, channels } = useJamStore.getState();
+                if (!transport.isPlaying) return;
 
                 const stepDurationSec = secondsPerSixteenth(transport.bpm);
+                const mode = transport.playbackMode ?? transport.mode;
+                const stepInBar = event.step % 16;
+                if (mode === "song") {
+                    const currentBar = Math.floor(songStepCounter / 16);
+                    const localStep = songStepCounter % 16;
 
-                for (const [channelId, channel] of Object.entries(channels)) {
-                    if (channel.muted) continue;
-
-                    // 1. Trigger 16-step Channel Rack hits (drums & default mono synth steps)
-                    const step = activePattern.stepsByChannel[channelId]?.[event.step];
-                    if (step?.active) {
-                        if (channel.kind === "kick") engine.triggerKick(event.time, step.velocity);
-                        if (channel.kind === "snare") engine.triggerSnare(event.time, step.velocity);
-                        if (channel.kind === "hihat") engine.triggerHiHat(event.time, step.velocity);
-                        if (channel.kind === "synth") {
-                            engine.triggerSynthNote(event.time, 220, step.velocity);
-                        }
+                    const songLengthBars =
+                        songClips.length > 0
+                            ? Math.max(...songClips.map((clip) => clip.startBar + clip.lengthBars))
+                            : 1;
+                    if (!transport.loopEnabled && currentBar >= songLengthBars) {
+                        // Optional: stop playback cleanly when loop is off and song reaches the end
+                        loop.stop();
+                        stopVisualSyncLoop();
+                        resetSongPlayback();
+                        useJamStore.getState().setSongBar(0);
+                        useJamStore.getState().togglePlay();
+                        return;
                     }
 
-                    // 2. Trigger Piano Roll melodic notes starting on this step
-                    const channelNotes = activePattern.notesByChannel[channelId] ?? [];
-                    for (const note of channelNotes) {
-                        if (note.startStep !== event.step) continue;
+                    const effectiveBar = transport.loopEnabled
+                        ? currentBar % songLengthBars
+                        : currentBar;
 
-                        const freqHz = midiToFrequency(note.midi);
-
-                        // Natural legato ring-over for acoustic/electric instruments
-                        const sustainMultiplier =
-                            channel.kind === "guitar"
-                                ? 1.35
-                                : channel.kind === "piano"
-                                    ? 1.15
-                                    : 1.0;
-
-                        // Subtle forward micro-timing humanization (0 to +6ms so chords feel played)
-                        const humanizeOffsetSec = Math.random() * 0.006;
-                        const playTime = event.time + humanizeOffsetSec;
-                        const durationSec = note.durationSteps * stepDurationSec * sustainMultiplier;
-
-                        if (channel.kind === "piano") {
-                            engine.triggerPiano(playTime, freqHz, durationSec, note.velocity);
-                        } else if (channel.kind === "guitar") {
-                            engine.triggerGuitar(playTime, freqHz, durationSec, note.velocity);
-                        } else if (channel.kind === "synth") {
-                            engine.triggerSynthNote(playTime, freqHz, note.velocity);
-                        }
+                    if (localStep === 0 || transport.songBar !== effectiveBar) {
+                        useJamStore.getState().setSongBar(effectiveBar);
                     }
+
+                    const activeClips = songClips.filter(
+                        (clip) =>
+                            effectiveBar >= clip.startBar &&
+                            effectiveBar < clip.startBar + clip.lengthBars,
+                    );
+
+                    for (const clip of activeClips) {
+                        const pattern = patterns[clip.patternId];
+                        if (!pattern) continue;
+                        schedulePatternAtStep(
+                            engine,
+                            pattern,
+                            channels,
+                            localStep,
+                            event.time,
+                            stepDurationSec,
+                            songStepCounter,
+                        );
+                    }
+
+                    songStepCounter += 1;
+                } else {
+                    songStepCounter = 0;
+                    if (transport.songBar !== 0) {
+                        useJamStore.getState().setSongBar(0);
+                    }
+                    const activePattern = transport.activePatternId
+                        ? patterns[transport.activePatternId]
+                        : undefined;
+                    if (!activePattern) return;
+
+                    schedulePatternAtStep(
+                        engine,
+                        activePattern,
+                        channels,
+                        stepInBar,
+                        event.time,
+                        stepDurationSec,
+                        stepInBar,
+                    );
                 }
-
-                // 3. Queue step for visual playhead sync on requestAnimationFrame
-                visualQueue.push(event);
             },
-            () => useJamStore.getState().transport.bpm
+            () => useJamStore.getState().transport.bpm,
         );
 
         audioCtx = ctx;
@@ -134,6 +239,8 @@ export async function toggleTransportPlayback(): Promise<void> {
     if (isCurrentlyPlaying) {
         loop.stop();
         stopVisualSyncLoop();
+        resetSongPlayback();
+        useJamStore.getState().setSongBar(0);
     } else {
         loop.start();
         startVisualSyncLoop();

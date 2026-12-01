@@ -6,27 +6,36 @@ import { useJamStore } from "@/store/useJamStore";
 const TRACK_INDICES = [0, 1, 2, 3];
 const BAR_INDICES = [0, 1, 2, 3, 4, 5, 6, 7];
 
+
 export function SongGrid() {
   const songClips = useJamStore((s) => s.songClips);
   const patterns = useJamStore((s) => s.patterns);
   const playbackMode = useJamStore((s) => s.transport.playbackMode);
+  const activePatternId = useJamStore((s) => s.transport.activePatternId);
   const songBar = useJamStore((s) => s.transport.songBar);
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
 
+  const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
+  const upsertSongClip = useJamStore((s) => s.upsertSongClip);
+  const deleteSongClip = useJamStore((s) => s.deleteSongClip);
+
   const handleTogglePlaybackMode = (mode: PlaybackMode) => {
-    // TODO(ui): call setPlaybackMode(mode) to switch between Pattern and Song playback
-    void mode;
+    setPlaybackMode(mode);
   };
 
   const handleAddClip = (trackIndex: number, startBar: number) => {
-    // TODO(ui): call upsertSongClip with activePatternId at (trackIndex, startBar)
-    void trackIndex;
-    void startBar;
+    if (!activePatternId) return;
+
+    upsertSongClip({
+      patternId: activePatternId,
+      trackIndex,
+      startBar,
+      lengthBars: 1,
+    });
   };
 
   const handleDeleteClip = (clipId: string) => {
-    // TODO(ui): call deleteSongClip(clipId) when clicking or right-clicking an existing clip
-    void clipId;
+    deleteSongClip(clipId);
   };
 
   return (
@@ -45,11 +54,10 @@ export function SongGrid() {
               key={mode}
               type="button"
               onClick={() => handleTogglePlaybackMode(mode)}
-              className={`rounded px-2.5 py-1 font-medium capitalize transition ${
-                playbackMode === mode
-                  ? "bg-violet-600 text-white"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
+              className={`rounded px-2.5 py-1 font-medium capitalize transition ${playbackMode === mode
+                ? "bg-violet-600 text-white"
+                : "text-zinc-400 hover:text-zinc-200"
+                }`}
             >
               {mode}
             </button>
@@ -66,11 +74,10 @@ export function SongGrid() {
               return (
                 <span
                   key={bar}
-                  className={`rounded px-2 py-0.5 text-center font-mono ${
-                    isActiveBar
-                      ? "bg-cyan-500/20 font-semibold text-cyan-300"
-                      : "bg-zinc-950 text-zinc-500"
-                  }`}
+                  className={`rounded px-2 py-0.5 text-center font-mono ${isActiveBar
+                    ? "bg-cyan-500/20 font-semibold text-cyan-300"
+                    : "bg-zinc-950 text-zinc-500"
+                    }`}
                 >
                   Bar {bar + 1}
                 </span>
@@ -102,11 +109,18 @@ export function SongGrid() {
                     onClick={() =>
                       clip ? handleDeleteClip(clip.id) : handleAddClip(trackIndex, bar)
                     }
-                    className={`flex h-9 items-center justify-center rounded border text-[11px] transition ${
+                    style={
                       clip
-                        ? "border-violet-500/70 bg-violet-600/30 text-violet-200 hover:bg-violet-600/40"
-                        : "border-zinc-800/80 bg-zinc-950/60 text-zinc-700 hover:border-zinc-700 hover:bg-zinc-900"
-                    }`}
+                        ? {
+                          backgroundColor: `${pattern?.color ?? "#8b5cf6"}33`,
+                          borderColor: pattern?.color ?? "#8b5cf6",
+                        }
+                        : undefined
+                    }
+                    className={`flex h-9 items-center justify-center rounded border text-[11px] transition ${clip
+                      ? "border-violet-500/70 bg-violet-600/30 text-violet-200 hover:bg-violet-600/40"
+                      : "border-zinc-800/80 bg-zinc-950/60 text-zinc-700 hover:border-zinc-700 hover:bg-zinc-900"
+                      }`}
                   >
                     {clip && bar === clip.startBar ? (pattern?.name ?? clip.patternId) : ""}
                   </button>

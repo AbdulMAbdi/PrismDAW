@@ -21,9 +21,15 @@ function createEmptySteps(length = 16): Step[] {
   }));
 }
 
+function createEntityId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
 function createNoteId(): string {
   return `note-${crypto.randomUUID().slice(0, 8)}`;
 }
+
+const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
 
 const DEFAULT_CHANNELS: Record<string, Channel> = {
   kick: {
@@ -135,8 +141,15 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
   },
 };
 
-// TODO(state): seed starter SongClip entries for Song mode testing
-const DEFAULT_CLIPS: SongClip[] = [];
+const DEFAULT_CLIPS: SongClip[] = [
+  {
+    id: "clip-init-1",
+    patternId: "pat-1",
+    trackIndex: 0,
+    startBar: 0,
+    lengthBars: 1,
+  },
+];
 
 export interface JamStoreState {
   channels: Record<string, Channel>;
@@ -165,6 +178,7 @@ export interface JamStoreState {
   deletePianoNote: (patternId: string, channelId: string, noteId: string) => void;
   upsertSongClip: (clip: Omit<SongClip, "id"> & { id?: string }) => void;
   deleteSongClip: (clipId: string) => void;
+  setSongBar: (songBar: number) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
   applyServerMessage: (message: ServerMessage) => void;
@@ -217,6 +231,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
           ...state.transport,
           isPlaying: nextPlaying,
           currentStep: nextPlaying ? state.transport.currentStep : 0,
+          songBar: nextPlaying ? state.transport.songBar : 0,
         },
       };
     }),
@@ -243,10 +258,17 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
-  setPlaybackMode: (mode) => {
-    // TODO(state): update transport.playbackMode between "pattern" and "song"
-    void mode;
-  },
+  setPlaybackMode: (mode) =>
+    set((state) => ({
+      transport: {
+        ...state.transport,
+        mode,
+        playbackMode: mode,
+        currentStep: 0,
+        songBar: 0,
+      },
+    })),
+
   setCurrentStep: (currentStep) =>
     set((state) => ({
       transport: {
@@ -284,25 +306,98 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
-  createPattern: (name) => {
-    // TODO(state): create a new pattern with empty steps and melodic notesByChannel using crypto.randomUUID() outside React components
-    void name;
-  },
+  createPattern: (name) =>
+    set((state) => {
+      const id = createEntityId("pat");
+      const index = Object.keys(state.patterns).length;
+      const patternName = name?.trim() ? name.trim() : `Pattern ${index + 1}`;
+      const color = PATTERN_COLORS[index % PATTERN_COLORS.length] ?? "#8b5cf6";
+      const lengthSteps = 16;
 
-  selectPattern: (patternId) => {
-    // TODO(state): switch transport.activePatternId to patternId
-    void patternId;
-  },
+      const stepsByChannel: Record<string, Step[]> = {};
+      const notesByChannel: Record<string, PianoNote[]> = {};
 
-  upsertSongClip: (clip) => {
-    // TODO(state): insert or update SongClip in songClips
-    void clip;
-  },
+      for (const [channelId, channel] of Object.entries(state.channels)) {
+        stepsByChannel[channelId] = createEmptySteps(lengthSteps);
+        if (
+          channel.kind === "piano" ||
+          channel.kind === "guitar" ||
+          channel.kind === "synth"
+        ) {
+          notesByChannel[channelId] = [];
+        }
+      }
 
-  deleteSongClip: (clipId) => {
-    // TODO(state): remove SongClip by id from songClips
-    void clipId;
-  },
+      const newPattern: Pattern = {
+        id,
+        name: patternName,
+        color,
+        lengthSteps,
+        lockedByUserId: null,
+        stepsByChannel,
+        notesByChannel,
+      };
+
+      return {
+        patterns: {
+          ...state.patterns,
+          [id]: newPattern,
+        },
+        transport: {
+          ...state.transport,
+          activePatternId: id,
+          currentStep: 0,
+        },
+      };
+    }),
+
+  setSongBar: (songBar) =>
+    set((state) => {
+      const nextBar = Math.max(0, Math.floor(songBar));
+      if (state.transport.songBar === nextBar) return state;
+      return {
+        transport: {
+          ...state.transport,
+          songBar: nextBar,
+        },
+      };
+    }),
+
+  selectPattern: (patternId) =>
+    set((state) => {
+      if (!state.patterns[patternId]) return state;
+      return {
+        transport: {
+          ...state.transport,
+          activePatternId: patternId,
+          currentStep: 0,
+        },
+      };
+    }),
+
+  upsertSongClip: (clip) =>
+    set((state) => {
+      const id = clip.id ?? createEntityId("clip");
+      const nextClip: SongClip = {
+        ...clip,
+        id,
+        trackIndex: Math.max(0, Math.floor(clip.trackIndex)),
+        startBar: Math.max(0, Math.floor(clip.startBar)),
+        lengthBars: Math.max(1, Math.floor(clip.lengthBars)),
+      };
+
+      const exists = state.songClips.some((c) => c.id === id);
+      return {
+        songClips: exists
+          ? state.songClips.map((c) => (c.id === id ? nextClip : c))
+          : [...state.songClips, nextClip],
+      };
+    }),
+
+  deleteSongClip: (clipId) =>
+    set((state) => ({
+      songClips: state.songClips.filter((c) => c.id !== clipId),
+    })),
 
   selectPianoChannel: (channelId) =>
     set((state) => {
