@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { ChannelKind } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 import { getAudioEngine } from "@/audio/engineSingleton";
@@ -9,6 +9,15 @@ import { midiToFrequency } from "@/audio/synthEngine";
 const MELODIC_KINDS: readonly ChannelKind[] = ["piano", "guitar", "synth"];
 const STEP_INDICES = Array.from({ length: 16 }, (_, index) => index);
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
+const SCALE_MODES = [
+  "Piano Keys (B/W)",
+  "Major",
+  "Natural Minor",
+  "Major Pentatonic",
+  "Minor Pentatonic",
+  "Dorian",
+] as const;
+type ScaleMode = (typeof SCALE_MODES)[number];
 
 // 2 octaves from B4 (MIDI 71) down to C3 (MIDI 48)
 const PITCH_ROWS = Array.from({ length: 24 }, (_, idx) => {
@@ -38,6 +47,9 @@ export function PianoRoll() {
 
   const gridRef = useRef<HTMLDivElement | null>(null);
   const justDraggedRef = useRef(false);
+  const [showGhostNotes, setShowGhostNotes] = useState(true);
+  const [scaleRoot, setScaleRoot] = useState<(typeof NOTE_NAMES)[number]>("C");
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("Piano Keys (B/W)");
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   const melodicChannels = Object.values(channels).filter((ch) =>
@@ -48,6 +60,9 @@ export function PianoRoll() {
     activePattern && selectedChannel
       ? (activePattern.notesByChannel[selectedChannel.id] ?? [])
       : [];
+
+  // TODO(ui): collect notes from other melodic channels in activePattern.notesByChannel and render faded non-blocking (pointer-events-none) notes in each instrument's color
+  // TODO(ui): compute in-scale and root pitch classes to shade Piano Roll rows
 
   const handleSelectChannel = (channelId: string) => {
     selectPianoChannel(channelId);
@@ -177,6 +192,44 @@ export function PianoRoll() {
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowGhostNotes((prev) => !prev)}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+              showGhostNotes
+                ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-200"
+                : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            Ghost Notes: {showGhostNotes ? "On" : "Off"}
+          </button>
+
+          <select
+            aria-label="Scale root note"
+            value={scaleRoot}
+            onChange={(e) => setScaleRoot(e.target.value as (typeof NOTE_NAMES)[number])}
+            className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+          >
+            {NOTE_NAMES.map((noteName) => (
+              <option key={noteName} value={noteName}>
+                Root: {noteName}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Scale shading mode"
+            value={scaleMode}
+            onChange={(e) => setScaleMode(e.target.value as ScaleMode)}
+            className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+          >
+            {SCALE_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {mode}
+              </option>
+            ))}
+          </select>
 
           <button
             type="button"

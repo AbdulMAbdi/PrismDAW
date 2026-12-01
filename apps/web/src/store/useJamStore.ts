@@ -135,20 +135,13 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
   },
 };
 
-const DEFAULT_CLIPS: Record<string, SongClip> = {
-  "clip-1": {
-    id: "clip-1",
-    patternId: "pat-1",
-    trackIndex: 0,
-    startBar: 0,
-    lengthBars: 2,
-  },
-};
+// TODO(state): seed starter SongClip entries for Song mode testing
+const DEFAULT_CLIPS: SongClip[] = [];
 
 export interface JamStoreState {
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
-  songClips: Record<string, SongClip>;
+  songClips: SongClip[];
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
   presence: PresenceUser[];
@@ -158,8 +151,11 @@ export interface JamStoreState {
   togglePlay: () => void;
   setBpm: (bpm: number) => void;
   setMode: (mode: PlaybackMode) => void;
+  setPlaybackMode: (mode: PlaybackMode) => void;
   setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
+  createPattern: (name?: string) => void;
+  selectPattern: (patternId: string) => void;
   selectPianoChannel: (channelId: string) => void;
   upsertPianoNote: (
     patternId: string,
@@ -167,7 +163,8 @@ export interface JamStoreState {
     note: Omit<PianoNote, "id"> & { id?: string }
   ) => void;
   deletePianoNote: (patternId: string, channelId: string, noteId: string) => void;
-  upsertSongClip: (clip: SongClip) => void;
+  upsertSongClip: (clip: Omit<SongClip, "id"> & { id?: string }) => void;
+  deleteSongClip: (clipId: string) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
   applyServerMessage: (message: ServerMessage) => void;
@@ -181,8 +178,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
     isPlaying: false,
     bpm: 124,
     mode: "pattern",
+    playbackMode: "pattern",
     currentStep: 0,
     currentBar: 0,
+    songBar: 0,
     activePatternId: "pat-1",
     loopEnabled: true,
   },
@@ -243,6 +242,11 @@ export const useJamStore = create<JamStoreState>((set) => ({
         },
       };
     }),
+
+  setPlaybackMode: (mode) => {
+    // TODO(state): update transport.playbackMode between "pattern" and "song"
+    void mode;
+  },
   setCurrentStep: (currentStep) =>
     set((state) => ({
       transport: {
@@ -280,9 +284,24 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
+  createPattern: (name) => {
+    // TODO(state): create a new pattern with empty steps and melodic notesByChannel using crypto.randomUUID() outside React components
+    void name;
+  },
+
+  selectPattern: (patternId) => {
+    // TODO(state): switch transport.activePatternId to patternId
+    void patternId;
+  },
+
   upsertSongClip: (clip) => {
-    // TODO(state): validate track/bar placement and emit SONG_CLIP_UPSERT
+    // TODO(state): insert or update SongClip in songClips
     void clip;
+  },
+
+  deleteSongClip: (clipId) => {
+    // TODO(state): remove SongClip by id from songClips
+    void clipId;
   },
 
   selectPianoChannel: (channelId) =>

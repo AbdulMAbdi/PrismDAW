@@ -5,7 +5,7 @@ export interface ExportSongOptions {
   mode: PlaybackMode;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
-  songClips: Record<string, SongClip>;
+  songClips: SongClip[];
   activePatternId: string | null;
   sampleRate?: number;
 }

@@ -68,8 +68,10 @@ export interface TransportState {
   isPlaying: boolean;
   bpm: number;
   mode: PlaybackMode;
+  playbackMode: PlaybackMode;
   currentStep: number;
   currentBar: number;
+  songBar: number;
   activePatternId: string | null;
   loopEnabled: boolean;
 }

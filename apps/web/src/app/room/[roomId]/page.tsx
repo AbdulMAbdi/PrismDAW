@@ -1,4 +1,5 @@
 import { ChannelRack } from "@/components/daw/ChannelRack";
+import { PatternBar } from "@/components/daw/PatternBar";
 import { PianoRoll } from "@/components/daw/PianoRoll";
 import { RoomSidebar } from "@/components/daw/RoomSidebar";
 import { ShaderPanel } from "@/components/daw/ShaderPanel";
@@ -19,6 +20,7 @@ export default async function RoomPage({ params }: RoomPageProps) {
       <div className="flex flex-1 flex-col lg:flex-row">
         <main className="flex-1 space-y-4 p-4">
           <ShaderPanel />
+          <PatternBar />
           <ChannelRack />
           <PianoRoll />
           <SongGrid />

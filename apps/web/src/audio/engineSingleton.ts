@@ -57,6 +57,7 @@ export function getAudioEngine(): {
             ctx,
             (event) => {
                 const { channels, patterns, transport } = useJamStore.getState();
+                // TODO(audio): check transport.playbackMode ("pattern" vs "song") and resolve active pattern/clips for the current bar and step
                 const activePattern = transport.activePatternId
                     ? patterns[transport.activePatternId]
                     : undefined;
