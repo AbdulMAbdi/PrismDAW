@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SynthEngine, midiToFrequency } from "../synthEngine";
+import { SynthEngine, midiToFrequency, createReverbImpulseResponse } from "../synthEngine";
 import type { SongClip } from "@prismdaw/shared";
 
 function resolveSongStep(clips: SongClip[], songStepCounter: number, loopEnabled: boolean) {
@@ -86,6 +86,100 @@ function createMockAudioContext() {
   return ctx;
 }
 
+function createReverbMockContext() {
+  const createdGains: Array<{ gain: { value: number; setValueAtTime: ReturnType<typeof vi.fn>; exponentialRampToValueAtTime: ReturnType<typeof vi.fn>; linearRampToValueAtTime: ReturnType<typeof vi.fn> }; connect: ReturnType<typeof vi.fn> }> = [];
+  const convolver = {
+    buffer: null as AudioBuffer | null,
+    connect: vi.fn(),
+  };
+
+  const ctx = {
+    sampleRate: 44100,
+    destination: {},
+    createGain: vi.fn(() => {
+      const node = {
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+      };
+      createdGains.push(node);
+      return node;
+    }),
+    createDynamicsCompressor: vi.fn(() => ({ connect: vi.fn() })),
+    createConvolver: vi.fn(() => convolver),
+    createOscillator: vi.fn(() => ({
+      type: "sine",
+      frequency: {
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    })),
+    createBuffer: vi.fn((channels: number, length: number, sampleRate: number) => {
+      const channelData = Array.from({ length: channels }, () => new Float32Array(length));
+      return {
+        numberOfChannels: channels,
+        length,
+        sampleRate,
+        getChannelData: (ch: number) => channelData[ch] ?? new Float32Array(length),
+      };
+    }),
+  } as unknown as BaseAudioContext;
+
+  return { ctx, convolver, createdGains };
+}
+
+describe("SynthEngine — procedural reverb", () => {
+  it("generates a stereo decaying impulse response buffer", () => {
+    const { ctx } = createReverbMockContext();
+    const ir = createReverbImpulseResponse(ctx, 0.5, 2.5);
+
+    expect(ir.numberOfChannels).toBe(2);
+    expect(ir.length).toBe(Math.floor(44100 * 0.5));
+
+    const left = ir.getChannelData(0);
+    const startEnergy = Math.abs(left[0] ?? 0) + Math.abs(left[1] ?? 0) + Math.abs(left[2] ?? 0);
+    const endEnergy =
+      Math.abs(left[left.length - 1] ?? 0) +
+      Math.abs(left[left.length - 2] ?? 0) +
+      Math.abs(left[left.length - 3] ?? 0);
+
+    expect(startEnergy).toBeGreaterThan(endEnergy);
+  });
+
+  it("assigns an impulse response buffer to reverbConvolver on construction", () => {
+    const { ctx, convolver } = createReverbMockContext();
+    const engine = new SynthEngine(ctx);
+
+    expect(engine.reverbConvolver).toBe(convolver);
+    expect(convolver.buffer).not.toBeNull();
+  });
+
+  it("routes a wet send GainNode to reverbConvolver only when reverbSend > 0", () => {
+    const { ctx, convolver, createdGains } = createReverbMockContext();
+    const engine = new SynthEngine(ctx);
+
+    const gainsBeforeDry = createdGains.length;
+    engine.triggerKick(0, 0.9, 0);
+    // Dry kick creates 1 gain node (envelope); no wet send node
+    expect(createdGains.length - gainsBeforeDry).toBe(1);
+
+    const gainsBeforeWet = createdGains.length;
+    engine.triggerKick(0, 0.9, 0.6);
+    // Wet kick creates envelope gain + wet send gain connected to convolver
+    expect(createdGains.length - gainsBeforeWet).toBe(2);
+    const wetSendGain = createdGains.at(-1);
+    expect(wetSendGain?.gain.value).toBeCloseTo(0.6);
+    expect(wetSendGain?.connect).toHaveBeenCalledWith(convolver);
+  });
+});
+
 describe("midiToFrequency", () => {
   it("converts standard MIDI note numbers to equal-temperament Hz", () => {
     expect(midiToFrequency(69)).toBeCloseTo(440, 5); // A4
@@ -154,10 +248,4 @@ describe("Song mode clip resolution", () => {
     expect(endResult.activeClips).toEqual([]);
   });
 
-  it.todo("resolves multi-bar pattern step offsets via (songStepCounter - clip.startBar * 16) % pattern.lengthSteps");
-});
-
-describe("SynthEngine procedural reverb bus (Day 5)", () => {
-  it.todo("generates a stereo decaying white-noise impulse response in createReverbImpulseResponse");
-  it.todo("routes per-trigger wet reverb send into reverbConvolver when channel.reverbSend > 0");
 });

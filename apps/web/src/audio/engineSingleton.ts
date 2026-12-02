@@ -33,10 +33,9 @@ function schedulePatternAtStep(
     synthEngine: SynthEngine,
     pattern: Pattern,
     channels: Record<string, Channel>,
-    stepInBar: number,
+    stepInPattern: number,
     eventTime: number,
     stepDurationSec: number,
-    visualStepIndex: number,
 ): void {
     const allChannels = Object.values(channels);
     const anySoloed = allChannels.some((ch) => ch.solo);
@@ -47,31 +46,32 @@ function schedulePatternAtStep(
         return true;
     };
 
-    // 1. Step sequencer channels (drums & step-triggered synth)
-    // TODO(audio): restrict step-sequencer trigger loop to percussion channels (kick, snare, hihat) so melodic instruments trigger exclusively from notesByChannel
+    // 1. Percussion step-sequencer channels only (kick, snare, hihat)
     for (const channel of allChannels) {
         if (!isChannelAudible(channel)) continue;
+        if (channel.kind !== "kick" && channel.kind !== "snare" && channel.kind !== "hihat") {
+            continue;
+        }
 
         const steps = pattern.stepsByChannel[channel.id];
-        const step = steps?.[stepInBar];
+        const step = steps?.[stepInPattern];
         if (!step?.active) continue;
 
         const jitterSec = Math.random() * 0.006;
         const playTime = eventTime + jitterSec;
         const velocity = step.velocity * channel.volume;
+        const reverbSend = channel.reverbSend ?? 0;
 
         if (channel.kind === "kick") {
-            synthEngine.triggerKick(playTime, velocity);
+            synthEngine.triggerKick(playTime, velocity, reverbSend);
         } else if (channel.kind === "snare") {
-            synthEngine.triggerSnare(playTime, velocity);
+            synthEngine.triggerSnare(playTime, velocity, reverbSend);
         } else if (channel.kind === "hihat") {
-            synthEngine.triggerHiHat(playTime, velocity);
-        } else if (channel.kind === "synth") {
-            synthEngine.triggerSynthNote(playTime, 220, velocity);
+            synthEngine.triggerHiHat(playTime, velocity, reverbSend);
         }
     }
 
-    // 2. Melodic Piano Roll notes starting at stepInBar
+    // 2. Melodic Piano Roll notes starting at stepInPattern (piano, guitar, synth)
     for (const channel of allChannels) {
         if (!isChannelAudible(channel)) continue;
         if (channel.kind !== "piano" && channel.kind !== "guitar" && channel.kind !== "synth") {
@@ -79,8 +79,10 @@ function schedulePatternAtStep(
         }
 
         const notes = pattern.notesByChannel[channel.id] ?? [];
+        const reverbSend = channel.reverbSend ?? 0;
+
         for (const note of notes) {
-            if (note.startStep !== stepInBar) continue;
+            if (note.startStep !== stepInPattern) continue;
 
             const freqHz = midiToFrequency(note.midi);
             const sustainMultiplier =
@@ -95,20 +97,31 @@ function schedulePatternAtStep(
             const durationSec = note.durationSteps * stepDurationSec * sustainMultiplier;
 
             if (channel.kind === "piano") {
-                synthEngine.triggerPiano(playTime, freqHz, durationSec, note.velocity * channel.volume);
+                synthEngine.triggerPiano(
+                    playTime,
+                    freqHz,
+                    durationSec,
+                    note.velocity * channel.volume,
+                    reverbSend,
+                );
             } else if (channel.kind === "guitar") {
-                synthEngine.triggerGuitar(playTime, freqHz, durationSec, note.velocity * channel.volume);
+                synthEngine.triggerGuitar(
+                    playTime,
+                    freqHz,
+                    durationSec,
+                    note.velocity * channel.volume,
+                    reverbSend,
+                );
             } else if (channel.kind === "synth") {
-                synthEngine.triggerSynthNote(playTime, freqHz, note.velocity * channel.volume);
+                synthEngine.triggerSynthNote(
+                    playTime,
+                    freqHz,
+                    note.velocity * channel.volume,
+                    reverbSend,
+                );
             }
         }
     }
-
-    // 3. Queue UI playhead highlight for requestAnimationFrame consumption
-    visualQueue.push({
-        time: eventTime,
-        step: visualStepIndex,
-    });
 }
 
 function startVisualSyncLoop(): void {
@@ -138,8 +151,6 @@ function stopVisualSyncLoop(): void {
 }
 
 export function getAudioAnalyser(): AudioAnalyser | null {
-    // Returns the active analyser bus without creating an AudioContext before user interaction
-    // TODO(audio): keep FFT band reads on mutable refs inside ShaderCanvas rAF loop (never in Zustand state)
     return audioAnalyser;
 }
 
@@ -174,30 +185,28 @@ export function getAudioEngine(): {
 
                 const stepDurationSec = secondsPerSixteenth(transport.bpm);
                 const mode = transport.playbackMode ?? transport.mode;
-                const stepInBar = event.step % 16;
-                if (mode === "song") {
-                    const currentBar = Math.floor(songStepCounter / 16);
-                    const localStep = songStepCounter % 16;
 
+                if (mode === "song") {
                     const songLengthBars =
                         songClips.length > 0
                             ? Math.max(...songClips.map((clip) => clip.startBar + clip.lengthBars))
                             : 1;
-                    if (!transport.loopEnabled && currentBar >= songLengthBars) {
-                        // Optional: stop playback cleanly when loop is off and song reaches the end
+                    const totalSongSteps = songLengthBars * 16;
+
+                    if (!transport.loopEnabled && songStepCounter >= totalSongSteps) {
                         loop.stop();
                         stopVisualSyncLoop();
                         resetSongPlayback();
-                        useJamStore.getState().setSongBar(0);
-                        useJamStore.getState().togglePlay();
+                        useJamStore.getState().stopTransport();
                         return;
                     }
 
-                    const effectiveBar = transport.loopEnabled
-                        ? currentBar % songLengthBars
-                        : currentBar;
+                    const effectiveStep = transport.loopEnabled
+                        ? songStepCounter % totalSongSteps
+                        : songStepCounter;
+                    const effectiveBar = Math.floor(effectiveStep / 16);
 
-                    if (localStep === 0 || transport.songBar !== effectiveBar) {
+                    if (effectiveStep % 16 === 0 || transport.songBar !== effectiveBar) {
                         useJamStore.getState().setSongBar(effectiveBar);
                     }
 
@@ -210,7 +219,11 @@ export function getAudioEngine(): {
                     for (const clip of activeClips) {
                         const pattern = patterns[clip.patternId];
                         if (!pattern) continue;
-                        // TODO(audio): resolve multi-bar clip offsets via (songStepCounter - clip.startBar * 16) % pattern.lengthSteps instead of assuming 16-step patterns
+
+                        const patternLen = Math.max(1, pattern.lengthSteps);
+                        const clipStepOffset = effectiveStep - clip.startBar * 16;
+                        const localStep = ((clipStepOffset % patternLen) + patternLen) % patternLen;
+
                         schedulePatternAtStep(
                             engine,
                             pattern,
@@ -218,9 +231,14 @@ export function getAudioEngine(): {
                             localStep,
                             event.time,
                             stepDurationSec,
-                            songStepCounter,
                         );
                     }
+
+                    // Queue visual playhead once per step (even across empty bars)
+                    visualQueue.push({
+                        time: event.time,
+                        step: effectiveStep,
+                    });
 
                     songStepCounter += 1;
                 } else {
@@ -233,18 +251,34 @@ export function getAudioEngine(): {
                         : undefined;
                     if (!activePattern) return;
 
+                    const patternLen = Math.max(1, activePattern.lengthSteps);
+                    const stepInPattern = event.step % patternLen;
+
                     schedulePatternAtStep(
                         engine,
                         activePattern,
                         channels,
-                        stepInBar,
+                        stepInPattern,
                         event.time,
                         stepDurationSec,
-                        stepInBar,
                     );
+
+                    visualQueue.push({
+                        time: event.time,
+                        step: stepInPattern,
+                    });
                 }
             },
             () => useJamStore.getState().transport.bpm,
+            () => {
+                const { transport, patterns } = useJamStore.getState();
+                const mode = transport.playbackMode ?? transport.mode;
+                if (mode === "song") return 16;
+                const activePattern = transport.activePatternId
+                    ? patterns[transport.activePatternId]
+                    : undefined;
+                return Math.max(1, activePattern?.lengthSteps ?? 16);
+            },
         );
 
         audioCtx = ctx;
@@ -265,20 +299,16 @@ export async function toggleTransportPlayback(): Promise<void> {
 
     const isCurrentlyPlaying = useJamStore.getState().transport.isPlaying;
     if (isCurrentlyPlaying) {
-        loop.stop();
-        stopVisualSyncLoop();
-        resetSongPlayback();
-        useJamStore.getState().setSongBar(0);
-    } else {
-        loop.start();
-        startVisualSyncLoop();
+        pauseTransportPlayback();
+        return;
     }
 
+    loop.start();
+    startVisualSyncLoop();
     useJamStore.getState().togglePlay();
 }
 
 export function pauseTransportPlayback(): void {
-    // TODO(audio): pause LookaheadScheduler without resetting currentStep, songBar, or songStepCounter
     if (scheduler) {
         scheduler.pause();
     }
@@ -296,6 +326,27 @@ export function stopTransportPlayback(): void {
 }
 
 export function seekTransport(step: number): void {
-    // TODO(audio): clamp step, call scheduler.seek(step), and sync songStepCounter, currentStep, and songBar in store
-    void step;
+    const safeStep = Number.isFinite(step) ? Math.max(0, Math.floor(step)) : 0;
+    const state = useJamStore.getState();
+    const mode = state.transport.playbackMode ?? state.transport.mode;
+
+    // Clear queued visual ticks so the playhead snaps immediately to the sought step
+    visualQueue.length = 0;
+
+    if (mode === "song") {
+        songStepCounter = safeStep;
+        scheduler?.seek(safeStep % 16);
+        state.setCurrentStep(safeStep);
+        state.setSongBar(Math.floor(safeStep / 16));
+    } else {
+        const activePattern = state.transport.activePatternId
+            ? state.patterns[state.transport.activePatternId]
+            : undefined;
+        const maxStep = Math.max(0, (activePattern?.lengthSteps ?? 16) - 1);
+        const clampedStep = Math.min(safeStep, maxStep);
+
+        songStepCounter = 0;
+        scheduler?.seek(clampedStep);
+        state.setCurrentStep(clampedStep);
+    }
 }

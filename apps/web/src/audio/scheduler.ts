@@ -4,7 +4,8 @@ export function secondsPerSixteenth(bpm: number): number {
 }
 
 export function advanceStep(currentStep: number, totalSteps = 16): number {
-  return (currentStep + 1) % totalSteps;
+  const safeTotal = Math.max(1, Math.floor(totalSteps));
+  return (currentStep + 1) % safeTotal;
 }
 
 export interface ScheduledStepEvent {
@@ -24,21 +25,21 @@ export class LookaheadScheduler {
   constructor(
     ctx: AudioContext,
     private onScheduleStep: (event: ScheduledStepEvent) => void,
-    private getBpm: () => number
+    private getBpm: () => number,
+    private getTotalSteps: () => number = () => 16
   ) {
     this.ctx = ctx;
   }
 
   start(): void {
     if (this.timerId !== null) return;
-    this.currentStep = 0;
+    // Preserve currentStep so start() resumes cleanly after pause() or seek()
     this.nextNoteTime = this.ctx.currentTime + 0.05; // tiny buffer for clean first beat
     this.timerId = setInterval(() => this.tick(), this.lookaheadMs);
     this.tick();
   }
 
   pause(): void {
-    // TODO(audio): halt lookahead interval while preserving currentStep for seamless resume
     if (this.timerId !== null) {
       clearInterval(this.timerId);
       this.timerId = null;
@@ -46,28 +47,35 @@ export class LookaheadScheduler {
   }
 
   stop(): void {
-    // TODO(audio): ensure stop() clears interval and resets currentStep = 0 (distinct from pause())
     if (this.timerId !== null) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
     this.currentStep = 0;
+    this.nextNoteTime = 0;
   }
 
   seek(step: number): void {
-    // TODO(audio): clamp and assign currentStep and realign nextNoteTime when seeking during playback
-    void step;
+    const safeStep = Number.isFinite(step) ? Math.max(0, Math.floor(step)) : 0;
+    this.currentStep = safeStep;
+    if (this.timerId !== null) {
+      this.nextNoteTime = this.ctx.currentTime + 0.05;
+    }
   }
 
   getCurrentStep(): number {
     return this.currentStep;
   }
 
+  isRunning(): boolean {
+    return this.timerId !== null;
+  }
+
   private tick(): void {
     while (this.nextNoteTime < this.ctx.currentTime + this.scheduleAheadSec) {
       this.onScheduleStep({ step: this.currentStep, time: this.nextNoteTime });
       this.nextNoteTime += secondsPerSixteenth(this.getBpm());
-      this.currentStep = advanceStep(this.currentStep, 16);
+      this.currentStep = advanceStep(this.currentStep, this.getTotalSteps());
     }
   }
 }

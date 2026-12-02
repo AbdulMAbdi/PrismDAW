@@ -5,6 +5,11 @@ import {
   secondsPerSixteenth,
   type ScheduledStepEvent,
 } from "../scheduler";
+import { formatStepTime } from "@/components/daw/TransportBar";
+
+function createMockAudioContext(initialTime = 0): AudioContext {
+  return { currentTime: initialTime } as unknown as AudioContext;
+}
 
 describe("LookaheadScheduler math helpers", () => {
   it("calculates exact 16th-note duration from BPM", () => {
@@ -64,7 +69,100 @@ describe("LookaheadScheduler timing loop", () => {
     expect(scheduled).toHaveLength(2);
   });
 
-  it.todo("halts interval on pause() without resetting currentStep, and resumes from paused step");
-  it.todo("seeks to an arbitrary step via seek(step) and aligns nextNoteTime cleanly");
-  it.todo("formats step counts and BPM into MM:SS strings via formatStepTime");
+  describe("formatStepTime", () => {
+    it("formats 16th-note step counts into MM:SS", () => {
+      expect(formatStepTime(0, 120)).toBe("00:00");
+      expect(formatStepTime(16, 120)).toBe("00:02"); // 1 bar at 120 BPM = 2s
+      expect(formatStepTime(480, 120)).toBe("01:00"); // 30 bars at 120 BPM = 60s
+      expect(formatStepTime(-5, 120)).toBe("00:00");
+      expect(formatStepTime(Number.NaN, 120)).toBe("00:00");
+    });
+  });
+
+  describe("LookaheadScheduler — pause, stop, seek & multi-bar", () => {
+    it("preserves currentStep on pause() and resumes from that step on start()", () => {
+      vi.useFakeTimers();
+      const ctx = createMockAudioContext(0);
+      const scheduled: number[] = [];
+      const scheduler = new LookaheadScheduler(
+        ctx,
+        (event) => scheduled.push(event.step),
+        () => 120,
+      );
+
+      scheduler.seek(5);
+      scheduler.start();
+      scheduler.pause();
+
+      expect(scheduled[0]).toBe(5);
+      const pausedStep = scheduler.getCurrentStep();
+      expect(pausedStep).toBeGreaterThan(5);
+
+      scheduler.start();
+      expect(scheduled.at(-1)).toBeGreaterThanOrEqual(pausedStep);
+
+      scheduler.stop();
+      vi.useRealTimers();
+    });
+
+    it("resets currentStep to 0 on stop()", () => {
+      vi.useFakeTimers();
+      const ctx = createMockAudioContext(0);
+      const scheduler = new LookaheadScheduler(
+        ctx,
+        () => { },
+        () => 120,
+      );
+
+      scheduler.seek(10);
+      scheduler.start();
+      scheduler.stop();
+
+      expect(scheduler.getCurrentStep()).toBe(0);
+      expect(scheduler.isRunning()).toBe(false);
+      vi.useRealTimers();
+    });
+
+    it("clamps negative or non-finite seek values to 0", () => {
+      const ctx = createMockAudioContext(0);
+      const scheduler = new LookaheadScheduler(
+        ctx,
+        () => { },
+        () => 120,
+      );
+
+      scheduler.seek(-4);
+      expect(scheduler.getCurrentStep()).toBe(0);
+
+      scheduler.seek(Number.NaN);
+      expect(scheduler.getCurrentStep()).toBe(0);
+
+      scheduler.seek(23.8);
+      expect(scheduler.getCurrentStep()).toBe(23);
+    });
+
+    it("wraps according to dynamic getTotalSteps for multi-bar patterns", () => {
+      vi.useFakeTimers();
+      const ctx = { currentTime: 0 } as { currentTime: number };
+      const scheduled: number[] = [];
+      const scheduler = new LookaheadScheduler(
+        ctx as unknown as AudioContext,
+        (event) => scheduled.push(event.step),
+        () => 240,
+        () => 32,
+      );
+
+      scheduler.seek(31);
+      scheduler.start();
+
+      // Advance audio clock past the next 16th-note lookahead window and trigger the 25ms tick
+      ctx.currentTime = 0.05;
+      vi.advanceTimersByTime(25);
+      scheduler.stop();
+
+      expect(scheduled[0]).toBe(31);
+      expect(scheduled[1]).toBe(0);
+      vi.useRealTimers();
+    });
+  });
 });

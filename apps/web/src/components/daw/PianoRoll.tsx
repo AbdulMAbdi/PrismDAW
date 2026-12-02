@@ -195,7 +195,7 @@ export function PianoRoll() {
   const gridTemplateColumns = `64px repeat(${totalSteps}, minmax(36px, 1fr))`;
 
   return (
-    <section className="daw-panel rounded-xl p-4 select-none">
+    <section className="daw-panel min-w-0 rounded-xl p-4 select-none">
       {/* Header & Melodic Channel Switcher */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -290,8 +290,8 @@ export function PianoRoll() {
       </div>
 
       {/* Scrollable 2-Octave Piano Grid */}
-      <div className="daw-scroll max-h-80 overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
-        <div style={{ minWidth: `${64 + totalSteps * 38}px` }}>
+      <div className="daw-scroll max-h-80 w-full overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
+        <div style={{ minWidth: `${64 + totalSteps * 36}px` }} className="w-max min-w-full">
           {/* Step Column Header */}
           <div
             ref={gridRef}
@@ -346,10 +346,13 @@ export function PianoRoll() {
                   onClick={() => void handleAuditionPitch(row.midi)}
                   style={{
                     backgroundColor: isRoot
-                      ? "var(--grid-key-root)"
+                      ? "var(--bg-surface)"
                       : inScale
                         ? "var(--grid-key-in-scale)"
                         : "var(--grid-key-out-scale)",
+                    backgroundImage: isRoot
+                      ? "linear-gradient(var(--grid-key-root), var(--grid-key-root))"
+                      : undefined,
                     color: isRoot
                       ? "var(--grid-key-root-text)"
                       : inScale

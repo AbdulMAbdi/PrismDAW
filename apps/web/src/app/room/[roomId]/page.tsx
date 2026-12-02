@@ -14,11 +14,11 @@ export default async function RoomPage({ params }: RoomPageProps) {
   const { roomId } = await params;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <TransportBar roomId={roomId} />
 
-      <div className="flex flex-1 flex-col lg:flex-row">
-        <main className="flex-1 space-y-4 p-4">
+      <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+        <main className="min-w-0 flex-1 space-y-4 p-4">
           <ShaderPanel />
           <PatternBar />
           <ChannelRack />

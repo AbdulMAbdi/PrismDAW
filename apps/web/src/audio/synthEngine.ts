@@ -9,10 +9,19 @@ export function createReverbImpulseResponse(
   durationSec = 1.8,
   decay = 2.5,
 ): AudioBuffer {
-  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const safeDuration = Math.max(0.05, durationSec);
+  const safeDecay = Math.max(0.1, decay);
+  const length = Math.max(1, Math.floor(ctx.sampleRate * safeDuration));
   const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
-  // TODO(audio): populate stereo decaying white-noise impulse response for ConvolverNode using decay exponent
-  void decay;
+
+  for (let ch = 0; ch < 2; ch++) {
+    const channelData = impulse.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      const env = Math.pow(1 - i / length, safeDecay);
+      channelData[i] = (Math.random() * 2 - 1) * env;
+    }
+  }
+
   return impulse;
 }
 
@@ -36,8 +45,8 @@ export class SynthEngine {
     if (typeof ctx.createConvolver === "function") {
       const convolver = ctx.createConvolver();
       const returnGain = ctx.createGain();
-      returnGain.gain.value = 0.35;
-      // TODO(audio): assign createReverbImpulseResponse(ctx) buffer to convolver and tune wet return gain
+      convolver.buffer = createReverbImpulseResponse(ctx, 1.8, 2.5);
+      returnGain.gain.value = 0.4;
       convolver.connect(returnGain);
       returnGain.connect(this.masterGain);
       this.reverbConvolver = convolver;
@@ -69,9 +78,17 @@ export class SynthEngine {
   }
 
   protected routeWithReverbSend(sourceNode: AudioNode, reverbSend = 0): void {
-    // TODO(audio): create per-trigger wet send GainNode routed into this.reverbConvolver when reverbSend > 0
-    void sourceNode;
-    void reverbSend;
+    sourceNode.connect(this.masterGain);
+
+    if (!this.reverbConvolver || !Number.isFinite(reverbSend) || reverbSend <= 0) {
+      return;
+    }
+
+    const clampedSend = Math.max(0, Math.min(1, reverbSend));
+    const sendGain = this.ctx.createGain();
+    sendGain.gain.value = clampedSend;
+    sourceNode.connect(sendGain);
+    sendGain.connect(this.reverbConvolver);
   }
 
   private createNoiseBuffer(): AudioBuffer {
@@ -85,7 +102,7 @@ export class SynthEngine {
   }
 
   // Kick: Sine wave with a fast pitch drop (150Hz -> 40Hz)
-  triggerKick(time: number, velocity = 1): void {
+  triggerKick(time: number, velocity = 1, reverbSend = 0): void {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
@@ -97,14 +114,14 @@ export class SynthEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.3);
 
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    this.routeWithReverbSend(gain, reverbSend);
 
     osc.start(time);
     osc.stop(time + 0.31);
   }
 
   // Snare: Bandpass-filtered noise burst + short 180Hz body tone
-  triggerSnare(time: number, velocity = 1): void {
+  triggerSnare(time: number, velocity = 1, reverbSend = 0): void {
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
 
@@ -118,14 +135,14 @@ export class SynthEngine {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    this.routeWithReverbSend(gain, reverbSend);
 
     noise.start(time);
     noise.stop(time + 0.2);
   }
 
   // Hi-Hat: Highpass-filtered noise with very tight decay
-  triggerHiHat(time: number, velocity = 1): void {
+  triggerHiHat(time: number, velocity = 1, reverbSend = 0): void {
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
 
@@ -139,14 +156,14 @@ export class SynthEngine {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    this.routeWithReverbSend(gain, reverbSend);
 
     noise.start(time);
     noise.stop(time + 0.06);
   }
 
   // Mono Synth: Sawtooth through a lowpass filter envelope
-  triggerSynthNote(time: number, freqHz = 220, velocity = 0.8): void {
+  triggerSynthNote(time: number, freqHz = 220, velocity = 0.8, reverbSend = 0): void {
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
@@ -163,7 +180,7 @@ export class SynthEngine {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    this.routeWithReverbSend(gain, reverbSend);
 
     osc.start(time);
     osc.stop(time + 0.26);
@@ -173,7 +190,8 @@ export class SynthEngine {
     time: number,
     freqHz: number,
     durationSec: number,
-    velocity = 0.8
+    velocity = 0.8,
+    reverbSend = 0
   ): void {
     const safeDuration = Math.max(0.05, durationSec);
     const releaseSec = 0.08;
@@ -212,7 +230,7 @@ export class SynthEngine {
 
     // Wire audio output: carrier -> ampGain -> masterGain
     carrier.connect(ampGain);
-    ampGain.connect(this.masterGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
 
     carrier.start(time);
     modulator.start(time);
@@ -223,7 +241,8 @@ export class SynthEngine {
     time: number,
     freqHz: number,
     durationSec: number,
-    velocity = 0.85
+    velocity = 0.85,
+    reverbSend = 0
   ): void {
     const safeDuration = Math.max(0.08, durationSec);
     const releaseSec = 0.07;
@@ -247,7 +266,7 @@ export class SynthEngine {
 
     source.connect(bodyFilter);
     bodyFilter.connect(ampGain);
-    ampGain.connect(this.masterGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
 
     source.start(time);
     source.stop(stopTime + 0.01);

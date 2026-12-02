@@ -14,12 +14,14 @@ import {
   type ThemeId,
 } from "@/lib/theme";
 import { useJamStore } from "@/store/useJamStore";
+import { secondsPerSixteenth } from "@/audio/scheduler";
 
 export function formatStepTime(steps: number, bpm: number): string {
-  // TODO(ui): convert step count and BPM into MM:SS duration string
-  void steps;
-  void bpm;
-  return "00:00";
+  const safeSteps = Number.isFinite(steps) ? Math.max(0, steps) : 0;
+  const totalSeconds = Math.floor(safeSteps * secondsPerSixteenth(bpm));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 export function TransportBar({ roomId }: { roomId: string }) {
@@ -29,6 +31,9 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const loopEnabled = useJamStore((s) => s.transport.loopEnabled);
   const currentStep = useJamStore((s) => s.transport.currentStep);
   const songBar = useJamStore((s) => s.transport.songBar);
+  const activePatternId = useJamStore((s) => s.transport.activePatternId);
+  const patterns = useJamStore((s) => s.patterns);
+  const songClips = useJamStore((s) => s.songClips);
 
   const setBpm = useJamStore((s) => s.setBpm);
   const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
@@ -79,10 +84,25 @@ export function TransportBar({ roomId }: { roomId: string }) {
     applyTheme(nextTheme);
   };
 
-  const displayStep = (currentStep % 16) + 1;
-  // TODO(ui): compute total song/pattern step length for elapsed / total time readout
+  const activePattern = activePatternId ? patterns[activePatternId] : undefined;
+  const patternLengthSteps = Math.max(1, activePattern?.lengthSteps ?? 16);
+
+  const songLengthBars =
+    songClips.length > 0
+      ? Math.max(...songClips.map((clip) => clip.startBar + clip.lengthBars))
+      : 1;
+
+  const totalSteps =
+    playbackMode === "song" ? songLengthBars * 16 : patternLengthSteps;
+
+  const displayStep =
+    playbackMode === "song"
+      ? (currentStep % 16) + 1
+      : (currentStep % patternLengthSteps) + 1;
+  const displayStepTotal = playbackMode === "song" ? 16 : patternLengthSteps;
+
   const elapsedTimeLabel = formatStepTime(currentStep, bpm);
-  const totalTimeLabel = formatStepTime(16, bpm);
+  const totalTimeLabel = formatStepTime(totalSteps, bpm);
 
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
@@ -118,17 +138,16 @@ export function TransportBar({ roomId }: { roomId: string }) {
               style={
                 isPlaying
                   ? {
-                      backgroundColor: "var(--accent-play)",
-                      color: "var(--accent-play-contrast)",
-                      boxShadow: "0 0 14px var(--accent-glow)",
-                    }
+                    backgroundColor: "var(--accent-play)",
+                    color: "var(--accent-play-contrast)",
+                    boxShadow: "0 0 14px var(--accent-glow)",
+                  }
                   : undefined
               }
-              className={`relative flex h-8 w-9 items-center justify-center rounded-md transition ${
-                isPlaying
-                  ? "font-semibold"
-                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
-              }`}
+              className={`relative flex h-8 w-9 items-center justify-center rounded-md transition ${isPlaying
+                ? "font-semibold"
+                : "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
+                }`}
             >
               {isPlaying ? (
                 <svg
@@ -174,17 +193,16 @@ export function TransportBar({ roomId }: { roomId: string }) {
               style={
                 loopEnabled
                   ? {
-                      backgroundColor: "var(--accent-primary)",
-                      color: "var(--accent-primary-contrast)",
-                      boxShadow: "0 0 10px var(--accent-glow)",
-                    }
+                    backgroundColor: "var(--accent-primary)",
+                    color: "var(--accent-primary-contrast)",
+                    boxShadow: "0 0 10px var(--accent-glow)",
+                  }
                   : undefined
               }
-              className={`flex h-8 w-8 items-center justify-center rounded-md transition ${
-                loopEnabled
-                  ? "font-semibold"
-                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              className={`flex h-8 w-8 items-center justify-center rounded-md transition ${loopEnabled
+                ? "font-semibold"
+                : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
             >
               <svg
                 viewBox="0 0 24 24"
@@ -267,16 +285,15 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 style={
                   isActive
                     ? {
-                        backgroundColor: "var(--accent-secondary)",
-                        color: "var(--accent-secondary-contrast)",
-                      }
+                      backgroundColor: "var(--accent-secondary)",
+                      color: "var(--accent-secondary-contrast)",
+                    }
                     : undefined
                 }
-                className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${
-                  isActive
-                    ? "shadow-sm"
-                    : "text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
-                }`}
+                className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${isActive
+                  ? "shadow-sm"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                  }`}
               >
                 {item}
               </button>
@@ -300,7 +317,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
             <span className="font-semibold text-[var(--text-primary)]">
               {String(displayStep).padStart(2, "0")}
             </span>
-            <span>/ 16</span>
+            <span>/ {displayStepTotal}</span>
             <span className="text-[var(--border-strong)]">|</span>
             <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
             <span>/ {totalTimeLabel}</span>

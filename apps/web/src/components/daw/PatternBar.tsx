@@ -16,8 +16,28 @@ export function PatternBar() {
   const activeLengthSteps = activePattern?.lengthSteps ?? 16;
 
   const handlePatternLengthChange = (nextLengthSteps: number) => {
-    if (!activePatternId) return;
-    // TODO(ui): wire setPatternLength for 1-8 bar pattern resizing and confirm step/note truncation if shrinking
+    if (!activePatternId || !activePattern) return;
+    if (nextLengthSteps === activeLengthSteps) return;
+
+    if (nextLengthSteps < activeLengthSteps) {
+      const hasTruncatedSteps = Object.values(activePattern.stepsByChannel).some((steps) =>
+        steps.slice(nextLengthSteps).some((step) => step.active),
+      );
+
+      const hasTruncatedNotes = Object.values(activePattern.notesByChannel).some((notes) =>
+        notes.some((note) => note.startStep + note.durationSteps > nextLengthSteps),
+      );
+
+      if (hasTruncatedSteps || hasTruncatedNotes) {
+        const nextBars = Math.round(nextLengthSteps / 16);
+        const confirmed = window.confirm(
+          `Shrinking "${activePattern.name}" to ${nextBars} ${nextBars === 1 ? "bar" : "bars"
+          } (${nextLengthSteps} steps) will trim active steps or notes beyond step ${nextLengthSteps}. Continue?`,
+        );
+        if (!confirmed) return;
+      }
+    }
+
     setPatternLength(activePatternId, nextLengthSteps);
   };
 
@@ -39,16 +59,15 @@ export function PatternBar() {
                 style={
                   isActive
                     ? {
-                        borderColor: pattern.color,
-                        backgroundColor: `${pattern.color}24`,
-                      }
+                      borderColor: pattern.color,
+                      backgroundColor: `${pattern.color}24`,
+                    }
                     : undefined
                 }
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-                  isActive
-                    ? "text-[var(--text-primary)] shadow-sm"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                }`}
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${isActive
+                  ? "text-[var(--text-primary)] shadow-sm"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  }`}
               >
                 <span
                   className="h-2 w-2 rounded-full"

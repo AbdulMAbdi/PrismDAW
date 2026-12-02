@@ -202,6 +202,65 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
     expect(updated.songBar).toBe(0);
   });
 
-  it.todo("resizes pattern length in 16-step increments (16..128) and clamps out-of-bounds notes via setPatternLength");
-  it.todo("clamps channel reverbSend between 0 and 1 via setChannelReverbSend");
+  describe("useJamStore — Day 5 transport, multi-bar & reverb", () => {
+    beforeEach(() => {
+      useJamStore.getState().stopTransport();
+      useJamStore.getState().setPatternLength("pat-1", 16);
+    });
+
+    it("pauseTransport preserves currentStep and songBar while stopTransport resets both", () => {
+      const store = useJamStore.getState();
+      store.setCurrentStep(11);
+      store.setSongBar(3);
+      store.togglePlay();
+
+      useJamStore.getState().pauseTransport();
+      expect(useJamStore.getState().transport.isPlaying).toBe(false);
+      expect(useJamStore.getState().transport.currentStep).toBe(11);
+      expect(useJamStore.getState().transport.songBar).toBe(3);
+
+      useJamStore.getState().stopTransport();
+      expect(useJamStore.getState().transport.currentStep).toBe(0);
+      expect(useJamStore.getState().transport.songBar).toBe(0);
+    });
+
+    it("setPatternLength snaps to 16-step increments up to 128 and resizes steps/notes", () => {
+      useJamStore.getState().setPatternLength("pat-1", 32);
+      let pat = useJamStore.getState().patterns["pat-1"];
+      expect(pat?.lengthSteps).toBe(32);
+      expect(pat?.stepsByChannel.kick?.length).toBe(32);
+
+      // Clamp above max (128)
+      useJamStore.getState().setPatternLength("pat-1", 256);
+      pat = useJamStore.getState().patterns["pat-1"];
+      expect(pat?.lengthSteps).toBe(128);
+
+      // Add a note beyond step 16, then shrink back to 16
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "note-bar-2",
+        midi: 64,
+        startStep: 20,
+        durationSteps: 4,
+        velocity: 0.8,
+      });
+      useJamStore.getState().setPatternLength("pat-1", 16);
+      pat = useJamStore.getState().patterns["pat-1"];
+      expect(pat?.lengthSteps).toBe(16);
+      expect(pat?.notesByChannel.piano?.some((n) => n.id === "note-bar-2")).toBe(false);
+    });
+
+    it("setChannelReverbSend clamps values to [0, 1] and ignores NaN", () => {
+      useJamStore.getState().setChannelReverbSend("piano", 0.75);
+      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0.75);
+
+      useJamStore.getState().setChannelReverbSend("piano", 2.5);
+      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(1);
+
+      useJamStore.getState().setChannelReverbSend("piano", -0.5);
+      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0);
+
+      useJamStore.getState().setChannelReverbSend("piano", Number.NaN);
+      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0);
+    });
+  });
 });

@@ -34,9 +34,10 @@ export function SongGrid() {
   const handleTogglePlaybackMode = (mode: PlaybackMode) => {
     setPlaybackMode(mode);
   };
-
   const handleScrubBar = (bar: number) => {
-    // TODO(ui): call seekTransport(bar * 16) to scrub Song mode playhead to the clicked bar
+    if (playbackMode !== "song") {
+      setPlaybackMode("song");
+    }
     seekTransport(bar * 16);
   };
 
@@ -58,7 +59,7 @@ export function SongGrid() {
   };
 
   return (
-    <section className="daw-panel rounded-xl p-4">
+    <section className="daw-panel min-w-0 rounded-xl p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
@@ -81,16 +82,15 @@ export function SongGrid() {
                 style={
                   isActive
                     ? {
-                        backgroundColor: "var(--accent-secondary)",
-                        color: "var(--accent-secondary-contrast)",
-                      }
+                      backgroundColor: "var(--accent-secondary)",
+                      color: "var(--accent-secondary-contrast)",
+                    }
                     : undefined
                 }
-                className={`rounded px-2.5 py-1 font-semibold capitalize transition ${
-                  isActive
-                    ? "shadow-sm"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
+                className={`rounded px-2.5 py-1 font-semibold capitalize transition ${isActive
+                  ? "shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
               >
                 {mode}
               </button>
@@ -99,8 +99,11 @@ export function SongGrid() {
         </div>
       </div>
 
-      <div className="daw-scroll overflow-x-auto pb-1">
-        <div style={{ minWidth: `${84 + totalBars * 68}px` }} className="space-y-1.5">
+      <div className="daw-scroll w-full overflow-x-auto pb-1">
+        <div
+          style={{ minWidth: `${84 + totalBars * 68}px` }}
+          className="w-max min-w-full space-y-1.5"
+        >
           {/* Scrubbable Bar Timeline Ruler */}
           <div
             style={{ gridTemplateColumns }}
@@ -120,17 +123,16 @@ export function SongGrid() {
                   style={
                     isActiveBar
                       ? {
-                          backgroundColor: "var(--grid-playhead)",
-                          color: "var(--accent-primary)",
-                          borderColor: "var(--accent-primary)",
-                        }
+                        backgroundColor: "var(--grid-playhead)",
+                        color: "var(--accent-primary)",
+                        borderColor: "var(--accent-primary)",
+                      }
                       : undefined
                   }
-                  className={`rounded border px-2 py-0.5 text-center font-mono transition ${
-                    isActiveBar
-                      ? "font-bold"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  }`}
+                  className={`rounded border px-2 py-0.5 text-center font-mono transition ${isActiveBar
+                    ? "font-bold"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    }`}
                 >
                   Bar {bar + 1}
                 </button>
@@ -144,9 +146,11 @@ export function SongGrid() {
               style={{ gridTemplateColumns }}
               className="grid items-center gap-1"
             >
-              <span className="sticky left-0 z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-2 text-xs font-medium text-[var(--text-secondary)]">
-                Track {trackIndex + 1}
-              </span>
+              <div className="sticky left-0 z-10 bg-[var(--bg-surface)] pr-1">
+                <span className="block rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-2 text-xs font-medium text-[var(--text-secondary)]">
+                  Track {trackIndex + 1}
+                </span>
+              </div>
               {barIndices.map((bar) => {
                 const clip = songClips.find(
                   (c) =>
@@ -155,7 +159,7 @@ export function SongGrid() {
                     bar < c.startBar + c.lengthBars,
                 );
                 const pattern = clip ? patterns[clip.patternId] : undefined;
-                const isActiveBar = isPlaying && playbackMode === "song" && songBar === bar;
+                const isActiveBar = playbackMode === "song" && songBar === bar;
 
                 return (
                   <button
@@ -168,23 +172,22 @@ export function SongGrid() {
                     style={
                       clip
                         ? {
-                            backgroundColor: pattern?.color ?? "#8b5cf6",
-                            borderColor: pattern?.color ?? "#8b5cf6",
-                            color: "#09090b",
-                          }
+                          backgroundColor: pattern?.color ?? "#8b5cf6",
+                          borderColor: pattern?.color ?? "#8b5cf6",
+                          color: "#09090b",
+                        }
                         : {
-                            backgroundColor: isActiveBar
-                              ? "var(--grid-playhead)"
-                              : bar % 2 === 0
-                                ? "var(--grid-cell)"
-                                : "var(--grid-cell-alt)",
-                          }
+                          backgroundColor: isActiveBar
+                            ? "var(--grid-playhead)"
+                            : bar % 2 === 0
+                              ? "var(--grid-cell)"
+                              : "var(--grid-cell-alt)",
+                        }
                     }
-                    className={`flex h-9 items-center justify-center rounded-md border text-[11px] font-bold transition ${
-                      clip
-                        ? "shadow-sm hover:brightness-110"
-                        : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
-                    }`}
+                    className={`flex h-9 items-center justify-center rounded-md border text-[11px] font-bold transition ${clip
+                      ? "shadow-sm hover:brightness-110"
+                      : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
+                      }`}
                   >
                     {clip && bar === clip.startBar ? (pattern?.name ?? clip.patternId) : ""}
                   </button>

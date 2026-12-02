@@ -146,7 +146,7 @@ const DEFAULT_PATTERNS: Record<string, Pattern> = {
       kick: createSeededSteps([0, 4, 8, 12]),
       snare: createSeededSteps([4, 12]),
       hihat: createSeededSteps([0, 2, 4, 6, 8, 10, 12, 14]),
-      synth: createSeededSteps([0, 3, 7, 10, 14]),
+      synth: createEmptySteps(),
       piano: createEmptySteps(),
       guitar: createEmptySteps(),
     },
@@ -264,7 +264,6 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   pauseTransport: () =>
     set((state) => ({
-      // TODO(state): preserve currentStep and songBar while pausing playback
       transport: {
         ...state.transport,
         isPlaying: false,
@@ -428,17 +427,86 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
-  setPatternLength: (patternId, lengthSteps) => {
-    // TODO(state): clamp lengthSteps to 16-step (1-bar) increments up to 128 steps (8 bars), resize stepsByChannel arrays, and clamp/filter notesByChannel
-    void patternId;
-    void lengthSteps;
-  },
+  setPatternLength: (patternId, lengthSteps) =>
+    set((state) => {
+      const pattern = state.patterns[patternId];
+      if (!pattern || !Number.isFinite(lengthSteps)) return state;
 
-  setChannelReverbSend: (channelId, value) => {
-    // TODO(state): clamp reverbSend to [0, 1] and update channels[channelId].reverbSend
-    void channelId;
-    void value;
-  },
+      const clampedBars = Math.max(1, Math.min(8, Math.round(lengthSteps / 16)));
+      const nextLength = clampedBars * 16;
+      if (pattern.lengthSteps === nextLength) return state;
+
+      const nextStepsByChannel: Record<string, Step[]> = {};
+      for (const [channelId, steps] of Object.entries(pattern.stepsByChannel)) {
+        if (steps.length >= nextLength) {
+          nextStepsByChannel[channelId] = steps.slice(0, nextLength);
+        } else {
+          const extraSteps: Step[] = Array.from(
+            { length: nextLength - steps.length },
+            (_, offset) => ({
+              index: steps.length + offset,
+              active: false,
+              velocity: 0.85,
+            }),
+          );
+          nextStepsByChannel[channelId] = [...steps, ...extraSteps];
+        }
+      }
+
+      const nextNotesByChannel: Record<string, PianoNote[]> = {};
+      for (const [channelId, notes] of Object.entries(pattern.notesByChannel)) {
+        nextNotesByChannel[channelId] = notes
+          .filter((note) => note.startStep < nextLength)
+          .map((note) => ({
+            ...note,
+            durationSteps: Math.max(
+              1,
+              Math.min(note.durationSteps, nextLength - note.startStep),
+            ),
+          }));
+      }
+
+      const isActivePattern = state.transport.activePatternId === patternId;
+      const nextCurrentStep =
+        isActivePattern && state.transport.currentStep >= nextLength
+          ? Math.max(0, nextLength - 1)
+          : state.transport.currentStep;
+
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            lengthSteps: nextLength,
+            stepsByChannel: nextStepsByChannel,
+            notesByChannel: nextNotesByChannel,
+          },
+        },
+        transport: {
+          ...state.transport,
+          currentStep: nextCurrentStep,
+        },
+      };
+    }),
+
+  setChannelReverbSend: (channelId, value) =>
+    set((state) => {
+      const channel = state.channels[channelId];
+      if (!channel) return state;
+
+      const nextReverbSend = clampFinite(value, 0, 1, channel.reverbSend ?? 0);
+      if (nextReverbSend === channel.reverbSend) return state;
+
+      return {
+        channels: {
+          ...state.channels,
+          [channelId]: {
+            ...channel,
+            reverbSend: nextReverbSend,
+          },
+        },
+      };
+    }),
 
   upsertSongClip: (clip) =>
     set((state) => {
@@ -486,7 +554,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         : [...existingNotes, resolvedNote];
 
       return {
-        lastNoteDurationSteps: Math.max(1, Math.min(16, note.durationSteps)),
+        lastNoteDurationSteps: Math.max(1, Math.min(pattern.lengthSteps, note.durationSteps)),
         patterns: {
           ...state.patterns,
           [patternId]: {
