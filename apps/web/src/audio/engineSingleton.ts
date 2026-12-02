@@ -274,3 +274,12 @@ export async function toggleTransportPlayback(): Promise<void> {
 
     useJamStore.getState().togglePlay();
 }
+
+export function stopTransportPlayback(): void {
+    if (scheduler) {
+        scheduler.stop();
+    }
+    stopVisualSyncLoop();
+    resetSongPlayback();
+    useJamStore.getState().stopTransport();
+}

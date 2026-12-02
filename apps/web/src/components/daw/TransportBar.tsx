@@ -1,87 +1,316 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { stopTransportPlayback, toggleTransportPlayback } from "@/audio/engineSingleton";
+import {
+  applyTheme,
+  DEFAULT_THEME,
+  getStoredTheme,
+  THEME_OPTIONS,
+  type ThemeId,
+} from "@/lib/theme";
 import { useJamStore } from "@/store/useJamStore";
-import { toggleTransportPlayback } from "@/audio/engineSingleton";
-import { RoomSidebar } from "./RoomSidebar";
 
 export function TransportBar({ roomId }: { roomId: string }) {
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
   const bpm = useJamStore((s) => s.transport.bpm);
-  const mode = useJamStore((s) => s.transport.mode);
+  const playbackMode = useJamStore((s) => s.transport.playbackMode ?? s.transport.mode);
+  const loopEnabled = useJamStore((s) => s.transport.loopEnabled);
   const currentStep = useJamStore((s) => s.transport.currentStep);
-  const setBpm = useJamStore((s) => s.setBpm);
-  const setMode = useJamStore((s) => s.setMode);
+  const songBar = useJamStore((s) => s.transport.songBar);
 
-  const handlePlayToggle = async () => {
-    await toggleTransportPlayback();
+  const setBpm = useJamStore((s) => s.setBpm);
+  const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
+  const toggleLoop = useJamStore((s) => s.toggleLoop);
+
+  const [isEditingBpm, setIsEditingBpm] = useState(false);
+  const [bpmDraft, setBpmDraft] = useState(String(bpm));
+  const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
+
+  useEffect(() => {
+    const stored = getStoredTheme();
+    applyTheme(stored);
+    const frameId = window.requestAnimationFrame(() => {
+      setTheme(stored);
+    });
+    return () => {
+      window.cancelAnimationFrame(frameId);
+    };
+  }, []);
+
+  const handlePlayPause = () => {
+    void toggleTransportPlayback();
   };
 
-  const handleBpmChange = (rawValue: string) => {
-    const parsed = Number(rawValue);
-    if (!Number.isNaN(parsed)) {
+  const handleStop = () => {
+    stopTransportPlayback();
+  };
+
+  const commitBpmDraft = () => {
+    const parsed = Number(bpmDraft);
+    if (Number.isFinite(parsed) && bpmDraft.trim() !== "") {
       setBpm(parsed);
     }
+    setIsEditingBpm(false);
   };
 
+  const handleStepBpm = (delta: number) => {
+    setIsEditingBpm(false);
+    setBpm(bpm + delta);
+  };
+
+  const handleThemeChange = (nextTheme: ThemeId) => {
+    setTheme(nextTheme);
+    applyTheme(nextTheme);
+  };
+
+  const displayStep = (currentStep % 16) + 1;
+
   return (
-    <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 bg-zinc-950 px-4 py-3 text-zinc-100">
-      <div className="flex items-center gap-3">
-        <span className="text-lg font-bold tracking-tight text-violet-400">
-          PrismDAW {roomId}
-        </span>
+    <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-[var(--text-primary)]">
+        {/* Brand + Room Badge + Transport Controls */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 pr-1">
+            <span
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-black shadow-sm"
+              style={{
+                background:
+                  "linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))",
+                color: "var(--accent-primary-contrast)",
+              }}
+            >
+              P
+            </span>
+            <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+              PrismDAW
+            </span>
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+              {roomId}
+            </span>
+          </div>
 
-        <button
-          type="button"
-          onClick={handlePlayToggle}
-          className={`rounded-md px-4 py-1.5 text-sm font-semibold transition ${isPlaying
-            ? "bg-rose-500 text-white hover:bg-rose-600"
-            : "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
-            }`}
-        >
-          {isPlaying ? "Stop" : "Play"}
-        </button>
+          {/* Hardware Transport Cluster: Play/Pause, Stop, Loop */}
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
+            <button
+              type="button"
+              onClick={handlePlayPause}
+              aria-label={isPlaying ? "Pause playback" : "Start playback"}
+              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+              style={
+                isPlaying
+                  ? {
+                      backgroundColor: "var(--accent-play)",
+                      color: "var(--accent-play-contrast)",
+                      boxShadow: "0 0 14px var(--accent-glow)",
+                    }
+                  : undefined
+              }
+              className={`relative flex h-8 w-9 items-center justify-center rounded-md transition ${
+                isPlaying
+                  ? "font-semibold"
+                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
+              }`}
+            >
+              {isPlaying ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-4 w-4 fill-current"
+                  aria-hidden="true"
+                >
+                  <rect x="6" y="5" width="4" height="14" rx="1" />
+                  <rect x="14" y="5" width="4" height="14" rx="1" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-4 w-4 translate-x-0.5 fill-current"
+                  aria-hidden="true"
+                >
+                  <path d="M6 4.75a1 1 0 0 1 1.52-.85l11.5 7.25a1 1 0 0 1 0 1.7l-11.5 7.25A1 1 0 0 1 6 19.25V4.75Z" />
+                </svg>
+              )}
+              {isPlaying ? (
+                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 animate-ping rounded-full bg-[var(--accent-primary)] opacity-75" />
+              ) : null}
+            </button>
 
-        <div className="flex items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1">
-          <label htmlFor="bpm-input" className="text-xs font-medium text-zinc-400">
-            BPM
+            <button
+              type="button"
+              onClick={handleStop}
+              aria-label="Stop playback and reset playhead"
+              title="Stop & Reset to Bar 1"
+              className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--accent-stop)]"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="1.5" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLoop}
+              aria-pressed={loopEnabled}
+              aria-label={loopEnabled ? "Disable loop" : "Enable loop"}
+              title={loopEnabled ? "Loop: On" : "Loop: Off"}
+              style={
+                loopEnabled
+                  ? {
+                      backgroundColor: "var(--accent-primary)",
+                      color: "var(--accent-primary-contrast)",
+                      boxShadow: "0 0 10px var(--accent-glow)",
+                    }
+                  : undefined
+              }
+              className={`flex h-8 w-8 items-center justify-center rounded-md transition ${
+                loopEnabled
+                  ? "font-semibold"
+                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-4 w-4 fill-none stroke-current"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m17 2 4 4-4 4" />
+                <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+                <path d="m7 22-4-4 4-4" />
+                <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Validated Numeric BPM Control (40-240) */}
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1">
+            <label
+              htmlFor="bpm-input"
+              className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase"
+            >
+              BPM
+            </label>
+            <button
+              type="button"
+              onClick={() => handleStepBpm(-1)}
+              aria-label="Decrease BPM"
+              title="Decrease BPM"
+              className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+            >
+              -
+            </button>
+            <input
+              id="bpm-input"
+              type="number"
+              inputMode="numeric"
+              min={40}
+              max={240}
+              value={isEditingBpm ? bpmDraft : String(bpm)}
+              onFocus={() => {
+                setBpmDraft(String(bpm));
+                setIsEditingBpm(true);
+              }}
+              onChange={(e) => setBpmDraft(e.target.value)}
+              onBlur={commitBpmDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  commitBpmDraft();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setIsEditingBpm(false);
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-12 bg-transparent text-center font-mono text-sm font-semibold text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            />
+            <button
+              type="button"
+              onClick={() => handleStepBpm(1)}
+              aria-label="Increase BPM"
+              title="Increase BPM"
+              className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        {/* Pattern vs. Song Mode Switcher */}
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
+          {(["pattern", "song"] as const).map((item) => {
+            const isActive = playbackMode === item;
+            return (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setPlaybackMode(item)}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: "var(--accent-secondary)",
+                        color: "var(--accent-secondary-contrast)",
+                      }
+                    : undefined
+                }
+                className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${
+                  isActive
+                    ? "shadow-sm"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {item}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Step / Bar Readout + Theme Switcher */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 font-mono text-xs text-[var(--text-muted)]">
+            {playbackMode === "song" ? (
+              <>
+                <span>BAR</span>
+                <span className="font-semibold text-[var(--accent-primary)]">
+                  {String(songBar + 1).padStart(2, "0")}
+                </span>
+                <span className="text-[var(--border-strong)]">|</span>
+              </>
+            ) : null}
+            <span>STEP</span>
+            <span className="font-semibold text-[var(--text-primary)]">
+              {String(displayStep).padStart(2, "0")}
+            </span>
+            <span>/ 16</span>
+          </div>
+
+          <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
+            <span className="text-[10px] font-semibold tracking-wider uppercase">Theme</span>
+            <select
+              aria-label="Color theme"
+              value={theme}
+              onChange={(e) => handleThemeChange(e.target.value as ThemeId)}
+              className="rounded bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+            >
+              {THEME_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
           </label>
-          <input
-            id="bpm-input"
-            type="number"
-            min={40}
-            max={240}
-            value={bpm}
-            onChange={(e) => handleBpmChange(e.target.value)}
-            className="w-14 bg-transparent text-sm font-mono font-semibold text-zinc-100 focus:outline-none"
-          />
         </div>
       </div>
 
-      {/* Pattern vs. Song Mode Switcher (Song playback wires up on Day 2) */}
-      <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 p-1">
-        {(["pattern", "song"] as const).map((item) => (
-          <button
-            key={item}
-            type="button"
-            onClick={() => setMode(item)}
-            className={`rounded px-3 py-1 text-xs font-medium capitalize transition ${mode === item
-              ? "bg-violet-600 text-white"
-              : "text-zinc-400 hover:text-zinc-200"
-              }`}
-          >
-            {item}
-          </button>
-        ))}
-      </div>
-
-      {/* Step Counter Readout */}
-      <div className="font-mono text-xs text-zinc-400">
-        STEP{" "}
-        <span className="text-sm font-semibold text-zinc-100">
-          {String(currentStep + 1).padStart(2, "0")}
-        </span>{" "}
-        / 16
-      </div>
+      {/* Subtle bottom accent hairline */}
+      <div
+        className="h-[1px] w-full opacity-50"
+        style={{
+          background:
+            "linear-gradient(90deg, transparent 0%, var(--accent-primary) 35%, var(--accent-secondary) 65%, transparent 100%)",
+        }}
+      />
     </header>
   );
 }

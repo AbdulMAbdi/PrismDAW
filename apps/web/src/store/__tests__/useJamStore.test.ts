@@ -149,3 +149,56 @@ describe("useJamStore — Day 4 shaderUniforms validation & clamping", () => {
     expect(uniforms.trebleReactivity).toBe(0.5);
   });
 });
+
+describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
+  beforeEach(() => {
+    useJamStore.setState((state) => ({
+      transport: {
+        ...state.transport,
+        isPlaying: false,
+        bpm: 124,
+        loopEnabled: true,
+        currentStep: 0,
+        songBar: 0,
+      },
+    }));
+  });
+
+  it("toggles transport.loopEnabled via toggleLoop()", () => {
+    expect(useJamStore.getState().transport.loopEnabled).toBe(true);
+
+    useJamStore.getState().toggleLoop();
+    expect(useJamStore.getState().transport.loopEnabled).toBe(false);
+
+    useJamStore.getState().toggleLoop();
+    expect(useJamStore.getState().transport.loopEnabled).toBe(true);
+  });
+
+  it("clamps setBpm values to the 40-240 range", () => {
+    useJamStore.getState().setBpm(10);
+    expect(useJamStore.getState().transport.bpm).toBe(40);
+
+    useJamStore.getState().setBpm(320);
+    expect(useJamStore.getState().transport.bpm).toBe(240);
+
+    useJamStore.getState().setBpm(128.6);
+    expect(useJamStore.getState().transport.bpm).toBe(129);
+  });
+
+  it("halts playback and resets currentStep and songBar on stopTransport()", () => {
+    useJamStore.setState((state) => ({
+      transport: {
+        ...state.transport,
+        isPlaying: true,
+        currentStep: 11,
+        songBar: 4,
+      },
+    }));
+
+    useJamStore.getState().stopTransport();
+    const updated = useJamStore.getState().transport;
+    expect(updated.isPlaying).toBe(false);
+    expect(updated.currentStep).toBe(0);
+    expect(updated.songBar).toBe(0);
+  });
+});

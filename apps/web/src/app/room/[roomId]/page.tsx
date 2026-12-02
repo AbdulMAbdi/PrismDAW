@@ -14,7 +14,7 @@ export default async function RoomPage({ params }: RoomPageProps) {
   const { roomId } = await params;
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <TransportBar roomId={roomId} />
 
       <div className="flex flex-1 flex-col lg:flex-row">

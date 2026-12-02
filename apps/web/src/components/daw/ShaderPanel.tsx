@@ -4,12 +4,16 @@ import { ShaderCanvas } from "@/components/daw/ShaderCanvas";
 
 export function ShaderPanel() {
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
-      <div>
-        <h2 className="text-sm font-semibold text-zinc-100">Audio-Reactive Shader</h2>
-        <p className="text-xs text-zinc-400">
-          WebGL2 canvas synced via mutable AnalyserNode ref (zero per-frame React re-renders)
-        </p>
+    <section className="daw-panel flex flex-col gap-3 rounded-xl p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
+            Audio-Reactive Visualizer
+          </h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            WebGL2 shader pipeline synced via mutable AnalyserNode ref
+          </p>
+        </div>
       </div>
 
       <ShaderCanvas />

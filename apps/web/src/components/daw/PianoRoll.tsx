@@ -71,7 +71,6 @@ export function PianoRoll() {
       ? (activePattern.notesByChannel[selectedChannel.id] ?? [])
       : [];
 
-  // TODO(ui): collect notes from other melodic channels in activePattern.notesByChannel and render faded non-blocking (pointer-events-none) notes in each instrument's color
   const rootPitchClass = NOTE_NAMES.indexOf(scaleRoot);
 
   const isInScale = (pitchClass: number, isBlackKey: boolean): boolean => {
@@ -191,22 +190,24 @@ export function PianoRoll() {
     deletePianoNote(activePattern.id, selectedChannel.id, noteId);
   };
 
+  const activeStepIndex = currentStep % 16;
+
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-4 select-none">
+    <section className="daw-panel rounded-xl p-4 select-none">
       {/* Header & Melodic Channel Switcher */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+          <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
             Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
           </h2>
-          <p className="text-xs text-zinc-400">
-            C3–B4 (2 octaves) &middot; {notes.length} note(s) &middot; Drag note to
-            resize, click to remove
+          <p className="text-xs text-[var(--text-muted)]">
+            C3–B4 (2 octaves) &middot; {notes.length} note(s) &middot; Drag note to resize, click
+            to remove
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+          <div className="flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
             {melodicChannels.map((channel) => {
               const isSelected = selectedChannel?.id === channel.id;
               return (
@@ -214,10 +215,11 @@ export function PianoRoll() {
                   key={channel.id}
                   type="button"
                   onClick={() => handleSelectChannel(channel.id)}
-                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 transition ${isSelected
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-400 hover:text-zinc-200"
-                    }`}
+                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                    isSelected
+                      ? "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-sm"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
                 >
                   <span
                     className="h-2 w-2 rounded-full"
@@ -232,10 +234,19 @@ export function PianoRoll() {
           <button
             type="button"
             onClick={() => setShowGhostNotes((prev) => !prev)}
-            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${showGhostNotes
-              ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-200"
-              : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-              }`}
+            style={
+              showGhostNotes
+                ? {
+                    borderColor: "var(--accent-primary)",
+                    color: "var(--accent-primary)",
+                  }
+                : undefined
+            }
+            className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
+              showGhostNotes
+                ? "bg-[var(--bg-surface-elevated)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            }`}
           >
             Ghost Notes: {showGhostNotes ? "On" : "Off"}
           </button>
@@ -244,7 +255,7 @@ export function PianoRoll() {
             aria-label="Scale root note"
             value={scaleRoot}
             onChange={(e) => setScaleRoot(e.target.value as (typeof NOTE_NAMES)[number])}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
           >
             {NOTE_NAMES.map((noteName) => (
               <option key={noteName} value={noteName}>
@@ -257,7 +268,7 @@ export function PianoRoll() {
             aria-label="Scale shading mode"
             value={scaleMode}
             onChange={(e) => setScaleMode(e.target.value as ScaleMode)}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
           >
             {SCALE_MODES.map((mode) => (
               <option key={mode} value={mode}>
@@ -269,7 +280,7 @@ export function PianoRoll() {
           <button
             type="button"
             onClick={handleClearNotes}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-rose-500/60 hover:text-rose-300"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-stop)] hover:text-[var(--accent-stop)]"
           >
             Clear Notes
           </button>
@@ -277,26 +288,37 @@ export function PianoRoll() {
       </div>
 
       {/* Scrollable 2-Octave Piano Grid */}
-      <div className="max-h-80 overflow-auto rounded-md border border-zinc-800 bg-zinc-950">
+      <div className="daw-scroll max-h-80 overflow-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
         <div className="min-w-[680px]">
           {/* Step Column Header */}
           <div
             ref={gridRef}
-            className="sticky top-0 z-10 grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-800 bg-zinc-900/95 text-[10px] font-mono text-zinc-400"
+            className="sticky top-0 z-10 grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] font-mono text-[10px] text-[var(--text-muted)]"
           >
-            <div className="border-r border-zinc-800 px-2 py-1.5 text-center">Pitch</div>
+            <div className="border-r border-[var(--border-strong)] px-2 py-1.5 text-center font-semibold">
+              Pitch
+            </div>
             {STEP_INDICES.map((stepIdx) => {
               const isBeatStart = stepIdx % 4 === 0;
-              const isPlayhead = isPlaying && currentStep === stepIdx;
+              const isPlayhead = isPlaying && activeStepIndex === stepIdx;
               return (
                 <div
                   key={stepIdx}
-                  className={`border-r border-zinc-800/70 py-1.5 text-center ${isPlayhead
-                    ? "bg-cyan-500/20 font-semibold text-cyan-300"
-                    : isBeatStart
-                      ? "bg-zinc-800/40 text-zinc-200"
-                      : ""
-                    }`}
+                  style={
+                    isPlayhead
+                      ? {
+                          backgroundColor: "var(--grid-playhead)",
+                          color: "var(--accent-primary)",
+                        }
+                      : undefined
+                  }
+                  className={`border-r border-[var(--border-subtle)] py-1.5 text-center ${
+                    isPlayhead
+                      ? "font-bold"
+                      : isBeatStart
+                        ? "bg-[var(--bg-control)] font-semibold text-[var(--text-primary)]"
+                        : ""
+                  }`}
                 >
                   {stepIdx + 1}
                 </div>
@@ -312,27 +334,34 @@ export function PianoRoll() {
             return (
               <div
                 key={row.midi}
-                className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-zinc-900"
+                className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-[var(--border-subtle)]"
               >
                 {/* Left Piano Key Audition Button */}
                 <button
                   type="button"
                   onClick={() => void handleAuditionPitch(row.midi)}
-                  className={`flex h-6 items-center justify-between border-r border-zinc-800 px-2 font-mono text-[10px] transition hover:bg-cyan-500/20 ${isRoot
-                    ? "bg-amber-500/15 font-semibold text-amber-200"
-                    : inScale
-                      ? "bg-zinc-900/80 text-zinc-300"
-                      : "bg-zinc-950 text-zinc-500"
-                    }`}
+                  style={{
+                    backgroundColor: isRoot
+                      ? "var(--grid-key-root)"
+                      : inScale
+                        ? "var(--grid-key-in-scale)"
+                        : "var(--grid-key-out-scale)",
+                    color: isRoot
+                      ? "var(--grid-key-root-text)"
+                      : inScale
+                        ? "var(--text-primary)"
+                        : "var(--text-muted)",
+                  }}
+                  className="flex h-6 items-center justify-between border-r border-[var(--border-strong)] px-2 font-mono text-[10px] transition hover:brightness-110"
                 >
-                  <span>{row.label}</span>
-                  <span className="text-[9px] text-zinc-600">{row.midi}</span>
+                  <span className={isRoot ? "font-bold" : "font-medium"}>{row.label}</span>
+                  <span className="text-[9px] opacity-60">{row.midi}</span>
                 </button>
 
                 {/* 16 Step Cells */}
                 {STEP_INDICES.map((stepIdx) => {
                   const isBeatStart = stepIdx % 4 === 0;
-                  const isPlayhead = isPlaying && currentStep === stepIdx;
+                  const isPlayhead = isPlaying && activeStepIndex === stepIdx;
                   const activeNote = notes.find(
                     (n) =>
                       n.midi === row.midi &&
@@ -346,18 +375,26 @@ export function PianoRoll() {
 
                   const ghostNote = !activeNote
                     ? ghostNotes.find(
-                      (gn) =>
-                        gn.midi === row.midi &&
-                        stepIdx >= gn.startStep &&
-                        stepIdx < gn.startStep + gn.durationSteps,
-                    )
+                        (gn) =>
+                          gn.midi === row.midi &&
+                          stepIdx >= gn.startStep &&
+                          stepIdx < gn.startStep + gn.durationSteps,
+                      )
                     : undefined;
 
                   const cellBackgroundColor = activeNote
                     ? selectedChannel?.color
                     : ghostNote
                       ? ghostNote.ghostColor
-                      : undefined;
+                      : isPlayhead
+                        ? "var(--grid-playhead)"
+                        : isRoot
+                          ? "var(--grid-key-root)"
+                          : inScale
+                            ? isBeatStart
+                              ? "var(--grid-cell-alt)"
+                              : "var(--grid-key-in-scale)"
+                            : "var(--grid-key-out-scale)";
 
                   return (
                     <button
@@ -380,31 +417,26 @@ export function PianoRoll() {
                       }
                       style={{
                         backgroundColor: cellBackgroundColor,
-                        opacity: activeNote ? 0.95 : ghostNote ? 0.25 : undefined,
+                        opacity: activeNote ? 0.96 : ghostNote ? 0.32 : undefined,
                       }}
-                      className={`h-6 text-[9px] font-bold transition ${activeNote
-                        ? [
-                          "cursor-ew-resize text-zinc-950",
-                          isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
-                          isNoteEnd
-                            ? "rounded-r-sm border-r border-white/40"
-                            : "border-r border-black/15",
-                        ].join(" ")
-                        : ghostNote
-                          ? "pointer-events-none border-r border-black/20 text-white/70"
-                          : [
-                            "border-r border-zinc-900/90",
-                            isPlayhead
-                              ? "bg-cyan-500/10"
-                              : isRoot
-                                ? "bg-amber-500/10 hover:bg-zinc-800/70"
-                                : inScale
-                                  ? isBeatStart
-                                    ? "bg-zinc-900/50 hover:bg-zinc-800/70"
-                                    : "bg-zinc-900/25 hover:bg-zinc-800/70"
-                                  : "bg-zinc-950 hover:bg-zinc-800/70",
-                          ].join(" ")
-                        }`}
+                      className={`h-6 text-[9px] font-bold transition ${
+                        activeNote
+                          ? [
+                              "cursor-ew-resize text-slate-950 shadow-sm",
+                              isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
+                              isNoteEnd
+                                ? "rounded-r-sm border-r border-black/30"
+                                : "border-r border-black/15",
+                            ].join(" ")
+                          : ghostNote
+                            ? "pointer-events-none border-r border-black/25 text-slate-950"
+                            : [
+                                isBeatStart
+                                  ? "border-r border-[var(--border-subtle)] border-l border-l-[var(--border-strong)]"
+                                  : "border-r border-[var(--border-subtle)]",
+                                "hover:brightness-110",
+                              ].join(" ")
+                      }`}
                     >
                       {isNoteStart ? row.label : null}
                     </button>

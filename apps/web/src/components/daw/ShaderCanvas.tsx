@@ -350,10 +350,10 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
     <div className="flex flex-col gap-3">
       <div
         ref={containerRef}
-        className="relative h-52 w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+        className="relative h-52 w-full overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)]"
       >
         {webglStatus === "fallback" ? (
-          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-950 via-violet-950/30 to-cyan-950/30 text-xs text-zinc-400">
+          <div className="flex h-full w-full items-center justify-center bg-[var(--bg-control)] text-xs text-[var(--text-muted)]">
             WebGL unavailable — visualizer running in fallback mode
           </div>
         ) : (
@@ -366,25 +366,25 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
 
         {/* Live FPS & Band Meter Overlay */}
         {showOverlay && webglStatus === "ready" ? (
-          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-1 rounded bg-zinc-950/70 px-2 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm">
-            <span ref={fpsRef} className="text-cyan-300">
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-1 rounded-md border border-white/10 bg-black/65 px-2.5 py-1.5 font-mono text-[10px] text-slate-200 backdrop-blur-sm">
+            <span ref={fpsRef} style={{ color: "var(--accent-primary)" }}>
               60 FPS
             </span>
             <div className="flex items-center gap-1.5">
-              <span className="w-7 text-zinc-400">BAS</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+              <span className="w-7 text-slate-400">BAS</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
                 <div ref={bassBarRef} className="h-full bg-cyan-400" style={{ width: "0%" }} />
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-7 text-zinc-400">MID</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+              <span className="w-7 text-slate-400">MID</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
                 <div ref={midBarRef} className="h-full bg-violet-400" style={{ width: "0%" }} />
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-7 text-zinc-400">TRB</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+              <span className="w-7 text-slate-400">TRB</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
                 <div ref={trebleBarRef} className="h-full bg-amber-400" style={{ width: "0%" }} />
               </div>
             </div>
@@ -396,14 +396,14 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
           <button
             type="button"
             onClick={() => setShowOverlay((prev) => !prev)}
-            className="rounded border border-zinc-700/80 bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-sm transition hover:border-zinc-500 hover:text-white"
+            className="rounded border border-white/20 bg-black/65 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-white/45 hover:text-white"
           >
             {showOverlay ? "Hide HUD" : "Show HUD"}
           </button>
           <button
             type="button"
             onClick={() => void handleToggleFullscreen()}
-            className="rounded border border-zinc-700/80 bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-sm transition hover:border-cyan-500 hover:text-cyan-200"
+            className="rounded border border-white/20 bg-black/65 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-cyan-400 hover:text-cyan-200"
           >
             {isFullscreen ? "Exit" : "Fullscreen"}
           </button>
@@ -413,14 +413,16 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
       {showControls ? (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-400">Preset</span>
+            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              Shader Preset
+            </span>
             <select
               value={shaderUniforms.presetId}
               onChange={(e) =>
                 updateShaderUniforms({ presetId: e.target.value as ShaderPresetId })
               }
               aria-label="Shader preset"
-              className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
             >
               {SHADER_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
@@ -431,8 +433,13 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Intensity ({shaderUniforms.intensity.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Intensity</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.intensity.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0}
@@ -440,12 +447,17 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.05}
                 value={shaderUniforms.intensity}
                 onChange={(e) => updateShaderUniforms({ intensity: Number(e.target.value) })}
-                className="accent-cyan-400"
+                className="daw-range"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Speed ({shaderUniforms.speed.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Speed</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.speed.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0.1}
@@ -453,12 +465,17 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.1}
                 value={shaderUniforms.speed}
                 onChange={(e) => updateShaderUniforms({ speed: Number(e.target.value) })}
-                className="accent-cyan-400"
+                className="daw-range"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Color Shift ({shaderUniforms.colorShift.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Color Shift</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.colorShift.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0}
@@ -466,12 +483,17 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.05}
                 value={shaderUniforms.colorShift}
                 onChange={(e) => updateShaderUniforms({ colorShift: Number(e.target.value) })}
-                className="accent-cyan-400"
+                className="daw-range"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Bass React ({shaderUniforms.bassReactivity.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Bass React</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.bassReactivity.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0}
@@ -479,12 +501,17 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.05}
                 value={shaderUniforms.bassReactivity}
                 onChange={(e) => updateShaderUniforms({ bassReactivity: Number(e.target.value) })}
-                className="accent-violet-400"
+                className="daw-range daw-range-secondary"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Mid React ({shaderUniforms.midReactivity.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Mid React</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.midReactivity.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0}
@@ -492,12 +519,17 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.05}
                 value={shaderUniforms.midReactivity}
                 onChange={(e) => updateShaderUniforms({ midReactivity: Number(e.target.value) })}
-                className="accent-violet-400"
+                className="daw-range daw-range-secondary"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span>Treble React ({shaderUniforms.trebleReactivity.toFixed(2)})</span>
+            <label className="flex flex-col gap-1.5 text-[var(--text-secondary)]">
+              <span className="flex items-center justify-between">
+                <span>Treble React</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {shaderUniforms.trebleReactivity.toFixed(2)}
+                </span>
+              </span>
               <input
                 type="range"
                 min={0}
@@ -505,7 +537,7 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
                 step={0.05}
                 value={shaderUniforms.trebleReactivity}
                 onChange={(e) => updateShaderUniforms({ trebleReactivity: Number(e.target.value) })}
-                className="accent-violet-400"
+                className="daw-range daw-range-secondary"
               />
             </label>
           </div>

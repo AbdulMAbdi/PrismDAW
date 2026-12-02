@@ -17,11 +17,11 @@ export function RoomSidebar() {
 
   if (isCollapsed) {
     return (
-      <aside className="flex flex-col items-center border-l border-zinc-800 bg-zinc-900/80 p-2">
+      <aside className="flex flex-col items-center border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:border-t-0 lg:border-l">
         <button
           type="button"
           onClick={() => setIsCollapsed(false)}
-          className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-500"
+          className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
         >
           Open
         </button>
@@ -30,16 +30,16 @@ export function RoomSidebar() {
   }
 
   return (
-    <aside className="flex w-full flex-col border-t border-zinc-800 bg-zinc-900/80 lg:w-80 lg:border-l lg:border-t-0">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-        <div className="flex gap-1 text-xs">
+    <aside className="flex w-full flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-80 lg:border-t-0 lg:border-l">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2.5">
+        <div className="flex gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setActiveTab("chat")}
-            className={`rounded px-2.5 py-1 font-medium ${
+            className={`rounded px-2.5 py-1 font-semibold transition ${
               activeTab === "chat"
-                ? "bg-zinc-800 text-cyan-400"
-                : "text-zinc-400 hover:text-zinc-200"
+                ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             Chat
@@ -47,10 +47,10 @@ export function RoomSidebar() {
           <button
             type="button"
             onClick={() => setActiveTab("voice")}
-            className={`rounded px-2.5 py-1 font-medium ${
+            className={`rounded px-2.5 py-1 font-semibold transition ${
               activeTab === "voice"
-                ? "bg-zinc-800 text-cyan-400"
-                : "text-zinc-400 hover:text-zinc-200"
+                ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             Voice ({presence.length})
@@ -60,23 +60,28 @@ export function RoomSidebar() {
         <button
           type="button"
           onClick={() => setIsCollapsed(true)}
-          className="text-xs text-zinc-500 hover:text-zinc-300"
+          className="rounded px-2 py-1 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
         >
           Collapse
         </button>
       </div>
 
       {activeTab === "chat" ? (
-        <div className="flex flex-1 flex-col justify-between p-3">
-          <div className="space-y-2 overflow-y-auto text-xs text-zinc-400">
+        <div className="flex flex-1 flex-col justify-between overflow-hidden p-3">
+          <div className="daw-scroll flex-1 space-y-2 overflow-y-auto pr-1 text-xs text-[var(--text-secondary)]">
             {chatMessages.length === 0 ? (
-              <p className="rounded border border-dashed border-zinc-800 p-3 text-center text-zinc-500">
+              <p className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-control)] p-4 text-center text-[var(--text-muted)]">
                 Room chat ready. Connect WebSocket to stream live messages.
               </p>
             ) : (
               chatMessages.map((msg) => (
-                <div key={msg.id} className="rounded bg-zinc-950 p-2">
-                  <span className="font-semibold text-zinc-200">{msg.displayName}: </span>
+                <div
+                  key={msg.id}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-2.5"
+                >
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {msg.displayName}:{" "}
+                  </span>
                   <span>{msg.content}</span>
                 </div>
               ))
@@ -90,40 +95,48 @@ export function RoomSidebar() {
               sendChatMessage(draft.trim());
               setDraft("");
             }}
-            className="mt-3 flex gap-2"
+            className="mt-3 flex gap-2 border-t border-[var(--border-subtle)] pt-3"
           >
             <input
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder="Message room..."
-              className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-500 focus:outline-none"
+              className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
             />
             <button
               type="submit"
-              className="rounded bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400"
+              style={{
+                backgroundColor: "var(--accent-primary)",
+                color: "var(--accent-primary-contrast)",
+              }}
+              className="rounded-md px-3 py-1.5 text-xs font-semibold transition hover:opacity-90"
             >
               Send
             </button>
           </form>
         </div>
       ) : (
-        <div className="flex flex-1 flex-col gap-4 p-3 text-xs">
-          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+        <div className="daw-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-3 text-xs">
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-3">
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-zinc-200">P2P Voice Channel</span>
-              <span className="text-[11px] text-zinc-500">WebRTC Mesh</span>
+              <span className="font-semibold text-[var(--text-primary)]">P2P Voice Channel</span>
+              <span className="text-[11px] text-[var(--text-muted)]">WebRTC Mesh</span>
             </div>
 
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setInVoice((prev) => !prev)}
-                className={`rounded px-3 py-1.5 font-semibold ${
+                style={
                   inVoice
-                    ? "bg-rose-500 text-white hover:bg-rose-400"
-                    : "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
-                }`}
+                    ? { backgroundColor: "var(--accent-stop)", color: "#ffffff" }
+                    : {
+                        backgroundColor: "var(--accent-play)",
+                        color: "var(--accent-play-contrast)",
+                      }
+                }
+                className="rounded-md px-3 py-1.5 font-semibold transition hover:opacity-90"
               >
                 {inVoice ? "Leave Voice" : "Join Voice"}
               </button>
@@ -131,35 +144,37 @@ export function RoomSidebar() {
               <button
                 type="button"
                 onClick={() => setIsMuted((prev) => !prev)}
-                className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:border-zinc-500"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)]"
               >
                 {isMuted ? "Unmute" : "Mute"}
               </button>
             </div>
 
-            <label className="flex items-center gap-2 pt-1 text-zinc-400">
+            <label className="flex items-center gap-2 pt-1 text-[var(--text-secondary)]">
               <input
                 type="checkbox"
                 checked={pushToTalk}
                 onChange={(e) => setPushToTalk(e.target.checked)}
-                className="accent-cyan-400"
+                style={{ accentColor: "var(--accent-primary)" }}
               />
               <span>Push-to-Talk mode</span>
             </label>
           </div>
 
           <div className="space-y-2">
-            <h3 className="font-semibold text-zinc-300">Participants</h3>
+            <h3 className="text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
+              Participants
+            </h3>
             {presence.map((user) => (
               <div
                 key={user.userId}
-                className="flex items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-2.5 py-2"
+                className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-2"
               >
                 <div className="flex items-center gap-2">
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: user.color }} />
-                  <span className="text-zinc-200">{user.displayName}</span>
+                  <span className="font-medium text-[var(--text-primary)]">{user.displayName}</span>
                 </div>
-                <span className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
                   {user.role}
                 </span>
               </div>

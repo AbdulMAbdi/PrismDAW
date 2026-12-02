@@ -177,6 +177,8 @@ export interface JamStoreState {
   selectedPianoChannelId: string;
   lastNoteDurationSteps: number;
   togglePlay: () => void;
+  stopTransport: () => void;
+  toggleLoop: () => void;
   setBpm: (bpm: number) => void;
   setMode: (mode: PlaybackMode) => void;
   setPlaybackMode: (mode: PlaybackMode) => void;
@@ -250,6 +252,24 @@ export const useJamStore = create<JamStoreState>((set) => ({
         },
       };
     }),
+
+  stopTransport: () =>
+    set((state) => ({
+      transport: {
+        ...state.transport,
+        isPlaying: false,
+        currentStep: 0,
+        songBar: 0,
+      },
+    })),
+
+  toggleLoop: () =>
+    set((state) => ({
+      transport: {
+        ...state.transport,
+        loopEnabled: !state.transport.loopEnabled,
+      },
+    })),
 
   setBpm: (bpm) =>
     set((state) => {
@@ -497,6 +517,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         shaderUniforms: nextUniforms,
       };
     }),
+
   sendChatMessage: (content) => {
     // TODO(state): emit CHAT_SEND via JamRoomSocket
     void content;
