@@ -4,10 +4,24 @@ export function midiToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+export function createReverbImpulseResponse(
+  ctx: BaseAudioContext,
+  durationSec = 1.8,
+  decay = 2.5,
+): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+  // TODO(audio): populate stereo decaying white-noise impulse response for ConvolverNode using decay exponent
+  void decay;
+  return impulse;
+}
+
 export class SynthEngine {
   private ctx: BaseAudioContext;
   public masterGain: GainNode;
   public readonly analyser: AnalyserNode | null;
+  public readonly reverbConvolver: ConvolverNode | null;
+  public readonly reverbReturnGain: GainNode | null;
   private compressor: DynamicsCompressorNode;
   private noiseBuffer: AudioBuffer;
   private guitarBufferCache = new Map<number, AudioBuffer>();
@@ -18,6 +32,20 @@ export class SynthEngine {
     this.masterGain.gain.value = 0.8;
     this.compressor = ctx.createDynamicsCompressor();
     this.masterGain.connect(this.compressor);
+
+    if (typeof ctx.createConvolver === "function") {
+      const convolver = ctx.createConvolver();
+      const returnGain = ctx.createGain();
+      returnGain.gain.value = 0.35;
+      // TODO(audio): assign createReverbImpulseResponse(ctx) buffer to convolver and tune wet return gain
+      convolver.connect(returnGain);
+      returnGain.connect(this.masterGain);
+      this.reverbConvolver = convolver;
+      this.reverbReturnGain = returnGain;
+    } else {
+      this.reverbConvolver = null;
+      this.reverbReturnGain = null;
+    }
 
     if (typeof ctx.createAnalyser === "function") {
       const analyser = ctx.createAnalyser();
@@ -38,6 +66,12 @@ export class SynthEngine {
     }
 
     this.noiseBuffer = this.createNoiseBuffer();
+  }
+
+  protected routeWithReverbSend(sourceNode: AudioNode, reverbSend = 0): void {
+    // TODO(audio): create per-trigger wet send GainNode routed into this.reverbConvolver when reverbSend > 0
+    void sourceNode;
+    void reverbSend;
   }
 
   private createNoiseBuffer(): AudioBuffer {

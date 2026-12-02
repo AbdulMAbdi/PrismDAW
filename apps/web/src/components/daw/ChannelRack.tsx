@@ -5,6 +5,9 @@ import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
 import { useJamStore } from "@/store/useJamStore";
 
+const MINI_PREVIEW_MIN_MIDI = 48; // C3
+const MINI_PREVIEW_MAX_MIDI = 71; // B4
+
 export function ChannelRack() {
   const channels = useJamStore((s) => s.channels);
   const patterns = useJamStore((s) => s.patterns);
@@ -14,6 +17,7 @@ export function ChannelRack() {
   const toggleStep = useJamStore((s) => s.toggleStep);
   const selectedPianoChannelId = useJamStore((s) => s.selectedPianoChannelId);
   const selectPianoChannel = useJamStore((s) => s.selectPianoChannel);
+  const setChannelReverbSend = useJamStore((s) => s.setChannelReverbSend);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   if (!activePattern) {
@@ -41,34 +45,36 @@ export function ChannelRack() {
     if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85);
   };
 
-  const activeStepIndex = currentStep % 16;
+  const totalSteps = Math.max(16, activePattern.lengthSteps);
+  const activeStepIndex = currentStep % totalSteps;
 
   return (
     <section className="daw-panel rounded-xl p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
-          Channel Rack — {activePattern.name}
+          Channel Rack — {activePattern.name} ({totalSteps} steps)
         </h2>
         <span className="text-xs text-[var(--text-muted)]">
-          Click instrument name to audition
+          Click instrument name to audition &middot; Click melodic preview to edit in Piano Roll
         </span>
       </div>
 
       <div className="daw-scroll space-y-2 overflow-x-auto pb-1">
         {Object.values(channels).map((channel) => {
           const steps = activePattern.stepsByChannel[channel.id] ?? [];
+          const notes = activePattern.notesByChannel[channel.id] ?? [];
           const isMelodic =
             channel.kind === "piano" || channel.kind === "guitar" || channel.kind === "synth";
           const isSelectedMelodic = selectedPianoChannelId === channel.id;
 
           return (
             <div key={channel.id} className="flex min-w-max items-center gap-3">
-              {/* Instrument Label / Preview Trigger */}
-              <div className="flex w-52 shrink-0 items-center gap-1.5">
+              {/* Sticky Instrument Label, Reverb Send & Piano Roll Badge */}
+              <div className="sticky left-0 z-10 flex w-72 shrink-0 items-center gap-1.5 bg-[var(--bg-surface)] pr-2">
                 <button
                   type="button"
                   onClick={() => void handlePreviewChannel(channel)}
-                  className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)]"
+                  className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)]"
                 >
                   <span className="truncate">{channel.name}</span>
                   <span
@@ -76,6 +82,28 @@ export function ChannelRack() {
                     style={{ backgroundColor: channel.color }}
                   />
                 </button>
+
+                {/* Compact Per-Channel Reverb Send */}
+                <label
+                  title={`Reverb send: ${Math.round((channel.reverbSend ?? 0) * 100)}%`}
+                  className="flex w-16 shrink-0 flex-col gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 py-1"
+                >
+                  <span className="flex items-center justify-between font-mono text-[9px] text-[var(--text-muted)]">
+                    <span>REV</span>
+                    <span>{Math.round((channel.reverbSend ?? 0) * 100)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    aria-label={`${channel.name} reverb send`}
+                    value={channel.reverbSend ?? 0}
+                    onChange={(e) => setChannelReverbSend(channel.id, Number(e.target.value))}
+                    className="daw-range h-1 w-full"
+                  />
+                </label>
+
                 {isMelodic ? (
                   <button
                     type="button"
@@ -95,56 +123,101 @@ export function ChannelRack() {
                         : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     }`}
                   >
-                    Piano Roll
+                    Piano
                   </button>
                 ) : null}
               </div>
 
-              {/* 16-Step Sequencer Buttons grouped into 4 beats */}
-              <div className="flex items-center gap-1">
-                {steps.map((step) => {
-                  const isCurrentPlayhead = isPlaying && activeStepIndex === step.index;
-                  const isBeatStart = step.index % 4 === 0;
-                  const isOddBeatGroup = Math.floor(step.index / 4) % 2 === 1;
+              {/* Melodic Channels: FL Studio-style Mini Piano Roll Preview Strip */}
+              {isMelodic ? (
+                <button
+                  type="button"
+                  onClick={() => selectPianoChannel(channel.id)}
+                  aria-label={`Open ${channel.name} in Piano Roll (${notes.length} notes)`}
+                  style={{ width: `${Math.max(512, totalSteps * 32)}px` }}
+                  className={`relative h-9 shrink-0 overflow-hidden rounded-md border bg-[var(--grid-cell)] text-left transition hover:border-[var(--border-strong)] ${
+                    isSelectedMelodic
+                      ? "border-[var(--accent-secondary)] ring-1 ring-[var(--accent-secondary)]/40"
+                      : "border-[var(--border-subtle)]"
+                  }`}
+                >
+                  {/* TODO(ui): normalize note pitch bounds dynamically and overlay live playhead cursor */}
+                  {notes.length === 0 ? (
+                    <span className="flex h-full items-center px-3 font-mono text-[10px] text-[var(--text-muted)]">
+                      Click to compose {channel.name} notes in Piano Roll
+                    </span>
+                  ) : (
+                    notes.map((note) => {
+                      const pitchRatio =
+                        (note.midi - MINI_PREVIEW_MIN_MIDI) /
+                        Math.max(1, MINI_PREVIEW_MAX_MIDI - MINI_PREVIEW_MIN_MIDI);
+                      const clampedTopPct = Math.max(8, Math.min(82, (1 - pitchRatio) * 76 + 8));
+                      const leftPct = (note.startStep / totalSteps) * 100;
+                      const widthPct = Math.max(
+                        (note.durationSteps / totalSteps) * 100,
+                        100 / totalSteps,
+                      );
 
-                  return (
-                    <div
-                      key={step.index}
-                      className={`flex items-center ${
-                        isBeatStart && step.index !== 0
-                          ? "ml-1.5 border-l border-[var(--border-strong)] pl-2"
-                          : ""
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        aria-label={`${channel.name} step ${step.index + 1}`}
-                        aria-pressed={step.active}
-                        onClick={() => toggleStep(activePattern.id, channel.id, step.index)}
-                        style={{
-                          backgroundColor: step.active
-                            ? channel.color
-                            : isOddBeatGroup
-                              ? "var(--grid-cell-alt)"
-                              : "var(--grid-cell)",
-                          boxShadow: step.active
-                            ? `0 0 10px ${channel.color}55`
-                            : undefined,
-                        }}
-                        className={[
-                          "h-8 w-7 rounded-md border transition",
-                          step.active
-                            ? "border-black/25 dark:border-white/35"
-                            : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]",
-                          isCurrentPlayhead
-                            ? "ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--bg-surface)]"
-                            : "",
-                        ].join(" ")}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+                      return (
+                        <span
+                          key={note.id}
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            top: `${clampedTopPct}%`,
+                            backgroundColor: channel.color,
+                          }}
+                          className="pointer-events-none absolute h-1.5 rounded-sm opacity-90 shadow-sm"
+                        />
+                      );
+                    })
+                  )}
+                </button>
+              ) : (
+                /* Percussion Channels: Clickable Step Sequencer Buttons */
+                <div className="flex items-center gap-1">
+                  {steps.map((step) => {
+                    const isCurrentPlayhead = isPlaying && activeStepIndex === step.index;
+                    const isBeatStart = step.index % 4 === 0;
+                    const isOddBeatGroup = Math.floor(step.index / 4) % 2 === 1;
+
+                    return (
+                      <div
+                        key={step.index}
+                        className={`flex items-center ${
+                          isBeatStart && step.index !== 0
+                            ? "ml-1.5 border-l border-[var(--border-strong)] pl-2"
+                            : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`${channel.name} step ${step.index + 1}`}
+                          aria-pressed={step.active}
+                          onClick={() => toggleStep(activePattern.id, channel.id, step.index)}
+                          style={{
+                            backgroundColor: step.active
+                              ? channel.color
+                              : isOddBeatGroup
+                                ? "var(--grid-cell-alt)"
+                                : "var(--grid-cell)",
+                            boxShadow: step.active ? `0 0 10px ${channel.color}55` : undefined,
+                          }}
+                          className={[
+                            "h-8 w-7 rounded-md border transition",
+                            step.active
+                              ? "border-black/25 dark:border-white/35"
+                              : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]",
+                            isCurrentPlayhead
+                              ? "ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--bg-surface)]"
+                              : "",
+                          ].join(" ")}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}

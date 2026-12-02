@@ -54,6 +54,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#22d3ee",
     volume: 0.9,
     pan: 0,
+    reverbSend: 0,
     muted: false,
     solo: false,
   },
@@ -64,6 +65,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#f472b6",
     volume: 0.8,
     pan: 0,
+    reverbSend: 0.1,
     muted: false,
     solo: false,
   },
@@ -74,6 +76,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#facc15",
     volume: 0.7,
     pan: 0.1,
+    reverbSend: 0.05,
     muted: false,
     solo: false,
   },
@@ -84,6 +87,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#a78bfa",
     volume: 0.75,
     pan: -0.05,
+    reverbSend: 0.2,
     muted: false,
     solo: false,
     synthParams: {
@@ -105,6 +109,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#38bdf8",
     volume: 0.8,
     pan: -0.1,
+    reverbSend: 0.25,
     muted: false,
     solo: false,
   },
@@ -115,6 +120,7 @@ const DEFAULT_CHANNELS: Record<string, Channel> = {
     color: "#fb923c",
     volume: 0.8,
     pan: 0.1,
+    reverbSend: 0.2,
     muted: false,
     solo: false,
   },
@@ -177,6 +183,7 @@ export interface JamStoreState {
   selectedPianoChannelId: string;
   lastNoteDurationSteps: number;
   togglePlay: () => void;
+  pauseTransport: () => void;
   stopTransport: () => void;
   toggleLoop: () => void;
   setBpm: (bpm: number) => void;
@@ -186,6 +193,8 @@ export interface JamStoreState {
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
   createPattern: (name?: string) => void;
   selectPattern: (patternId: string) => void;
+  setPatternLength: (patternId: string, lengthSteps: number) => void;
+  setChannelReverbSend: (channelId: string, value: number) => void;
   selectPianoChannel: (channelId: string) => void;
   upsertPianoNote: (
     patternId: string,
@@ -252,6 +261,15 @@ export const useJamStore = create<JamStoreState>((set) => ({
         },
       };
     }),
+
+  pauseTransport: () =>
+    set((state) => ({
+      // TODO(state): preserve currentStep and songBar while pausing playback
+      transport: {
+        ...state.transport,
+        isPlaying: false,
+      },
+    })),
 
   stopTransport: () =>
     set((state) => ({
@@ -409,6 +427,18 @@ export const useJamStore = create<JamStoreState>((set) => ({
         },
       };
     }),
+
+  setPatternLength: (patternId, lengthSteps) => {
+    // TODO(state): clamp lengthSteps to 16-step (1-bar) increments up to 128 steps (8 bars), resize stepsByChannel arrays, and clamp/filter notesByChannel
+    void patternId;
+    void lengthSteps;
+  },
+
+  setChannelReverbSend: (channelId, value) => {
+    // TODO(state): clamp reverbSend to [0, 1] and update channels[channelId].reverbSend
+    void channelId;
+    void value;
+  },
 
   upsertSongClip: (clip) =>
     set((state) => {

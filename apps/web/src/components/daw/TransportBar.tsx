@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { stopTransportPlayback, toggleTransportPlayback } from "@/audio/engineSingleton";
+import {
+  pauseTransportPlayback,
+  stopTransportPlayback,
+  toggleTransportPlayback,
+} from "@/audio/engineSingleton";
 import {
   applyTheme,
   DEFAULT_THEME,
@@ -10,6 +14,13 @@ import {
   type ThemeId,
 } from "@/lib/theme";
 import { useJamStore } from "@/store/useJamStore";
+
+export function formatStepTime(steps: number, bpm: number): string {
+  // TODO(ui): convert step count and BPM into MM:SS duration string
+  void steps;
+  void bpm;
+  return "00:00";
+}
 
 export function TransportBar({ roomId }: { roomId: string }) {
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
@@ -39,7 +50,11 @@ export function TransportBar({ roomId }: { roomId: string }) {
   }, []);
 
   const handlePlayPause = () => {
-    void toggleTransportPlayback();
+    if (isPlaying) {
+      pauseTransportPlayback();
+    } else {
+      void toggleTransportPlayback();
+    }
   };
 
   const handleStop = () => {
@@ -65,6 +80,9 @@ export function TransportBar({ roomId }: { roomId: string }) {
   };
 
   const displayStep = (currentStep % 16) + 1;
+  // TODO(ui): compute total song/pattern step length for elapsed / total time readout
+  const elapsedTimeLabel = formatStepTime(currentStep, bpm);
+  const totalTimeLabel = formatStepTime(16, bpm);
 
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
@@ -283,6 +301,9 @@ export function TransportBar({ roomId }: { roomId: string }) {
               {String(displayStep).padStart(2, "0")}
             </span>
             <span>/ 16</span>
+            <span className="text-[var(--border-strong)]">|</span>
+            <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
+            <span>/ {totalTimeLabel}</span>
           </div>
 
           <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">

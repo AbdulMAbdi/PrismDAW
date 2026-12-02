@@ -153,4 +153,11 @@ describe("Song mode clip resolution", () => {
     expect(endResult.reachedEnd).toBe(true);
     expect(endResult.activeClips).toEqual([]);
   });
+
+  it.todo("resolves multi-bar pattern step offsets via (songStepCounter - clip.startBar * 16) % pattern.lengthSteps");
+});
+
+describe("SynthEngine procedural reverb bus (Day 5)", () => {
+  it.todo("generates a stereo decaying white-noise impulse response in createReverbImpulseResponse");
+  it.todo("routes per-trigger wet reverb send into reverbConvolver when channel.reverbSend > 0");
 });

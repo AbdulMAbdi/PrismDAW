@@ -48,6 +48,7 @@ function schedulePatternAtStep(
     };
 
     // 1. Step sequencer channels (drums & step-triggered synth)
+    // TODO(audio): restrict step-sequencer trigger loop to percussion channels (kick, snare, hihat) so melodic instruments trigger exclusively from notesByChannel
     for (const channel of allChannels) {
         if (!isChannelAudible(channel)) continue;
 
@@ -209,6 +210,7 @@ export function getAudioEngine(): {
                     for (const clip of activeClips) {
                         const pattern = patterns[clip.patternId];
                         if (!pattern) continue;
+                        // TODO(audio): resolve multi-bar clip offsets via (songStepCounter - clip.startBar * 16) % pattern.lengthSteps instead of assuming 16-step patterns
                         schedulePatternAtStep(
                             engine,
                             pattern,
@@ -275,6 +277,15 @@ export async function toggleTransportPlayback(): Promise<void> {
     useJamStore.getState().togglePlay();
 }
 
+export function pauseTransportPlayback(): void {
+    // TODO(audio): pause LookaheadScheduler without resetting currentStep, songBar, or songStepCounter
+    if (scheduler) {
+        scheduler.pause();
+    }
+    stopVisualSyncLoop();
+    useJamStore.getState().pauseTransport();
+}
+
 export function stopTransportPlayback(): void {
     if (scheduler) {
         scheduler.stop();
@@ -282,4 +293,9 @@ export function stopTransportPlayback(): void {
     stopVisualSyncLoop();
     resetSongPlayback();
     useJamStore.getState().stopTransport();
+}
+
+export function seekTransport(step: number): void {
+    // TODO(audio): clamp step, call scheduler.seek(step), and sync songStepCounter, currentStep, and songBar in store
+    void step;
 }

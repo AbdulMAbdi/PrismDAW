@@ -201,4 +201,7 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
     expect(updated.currentStep).toBe(0);
     expect(updated.songBar).toBe(0);
   });
+
+  it.todo("resizes pattern length in 16-step increments (16..128) and clamps out-of-bounds notes via setPatternLength");
+  it.todo("clamps channel reverbSend between 0 and 1 via setChannelReverbSend");
 });

@@ -37,12 +37,30 @@ export class LookaheadScheduler {
     this.tick();
   }
 
+  pause(): void {
+    // TODO(audio): halt lookahead interval while preserving currentStep for seamless resume
+    if (this.timerId !== null) {
+      clearInterval(this.timerId);
+      this.timerId = null;
+    }
+  }
+
   stop(): void {
+    // TODO(audio): ensure stop() clears interval and resets currentStep = 0 (distinct from pause())
     if (this.timerId !== null) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
     this.currentStep = 0;
+  }
+
+  seek(step: number): void {
+    // TODO(audio): clamp and assign currentStep and realign nextNoteTime when seeking during playback
+    void step;
+  }
+
+  getCurrentStep(): number {
+    return this.currentStep;
   }
 
   private tick(): void {

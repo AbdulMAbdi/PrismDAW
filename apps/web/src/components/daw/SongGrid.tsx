@@ -1,10 +1,12 @@
 "use client";
 
 import type { PlaybackMode } from "@prismdaw/shared";
+import { seekTransport } from "@/audio/engineSingleton";
 import { useJamStore } from "@/store/useJamStore";
 
 const TRACK_INDICES = [0, 1, 2, 3];
-const BAR_INDICES = [0, 1, 2, 3, 4, 5, 6, 7];
+const MIN_SONG_BARS = 16;
+const MAX_SONG_BARS = 256;
 
 export function SongGrid() {
   const songClips = useJamStore((s) => s.songClips);
@@ -18,18 +20,36 @@ export function SongGrid() {
   const upsertSongClip = useJamStore((s) => s.upsertSongClip);
   const deleteSongClip = useJamStore((s) => s.deleteSongClip);
 
+  const maxClipEndBar = songClips.reduce(
+    (max, clip) => Math.max(max, clip.startBar + clip.lengthBars),
+    0,
+  );
+  const totalBars = Math.min(
+    MAX_SONG_BARS,
+    Math.max(MIN_SONG_BARS, Math.ceil((maxClipEndBar + 4) / 4) * 4),
+  );
+  const barIndices = Array.from({ length: totalBars }, (_, index) => index);
+  const gridTemplateColumns = `84px repeat(${totalBars}, minmax(64px, 1fr))`;
+
   const handleTogglePlaybackMode = (mode: PlaybackMode) => {
     setPlaybackMode(mode);
   };
 
+  const handleScrubBar = (bar: number) => {
+    // TODO(ui): call seekTransport(bar * 16) to scrub Song mode playhead to the clicked bar
+    seekTransport(bar * 16);
+  };
+
   const handleAddClip = (trackIndex: number, startBar: number) => {
     if (!activePatternId) return;
+    const activePattern = patterns[activePatternId];
+    const defaultLengthBars = Math.max(1, Math.ceil((activePattern?.lengthSteps ?? 16) / 16));
 
     upsertSongClip({
       patternId: activePatternId,
       trackIndex,
       startBar,
-      lengthBars: 1,
+      lengthBars: defaultLengthBars,
     });
   };
 
@@ -45,7 +65,8 @@ export function SongGrid() {
             Song Grid
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Multi-track arrangement timeline (Bars 1–8) &middot; {songClips.length} clip(s)
+            Auto-expanding arrangement timeline ({totalBars} bars, cap {MAX_SONG_BARS}) &middot;{" "}
+            {songClips.length} clip(s)
           </p>
         </div>
 
@@ -79,14 +100,23 @@ export function SongGrid() {
       </div>
 
       <div className="daw-scroll overflow-x-auto pb-1">
-        <div className="min-w-[600px] space-y-1.5">
-          <div className="grid grid-cols-[80px_repeat(8,minmax(0,1fr))] gap-1 text-[11px] text-[var(--text-muted)]">
-            <span className="px-2 font-semibold">Track</span>
-            {BAR_INDICES.map((bar) => {
+        <div style={{ minWidth: `${84 + totalBars * 68}px` }} className="space-y-1.5">
+          {/* Scrubbable Bar Timeline Ruler */}
+          <div
+            style={{ gridTemplateColumns }}
+            className="grid gap-1 text-[11px] text-[var(--text-muted)]"
+          >
+            <span className="sticky left-0 z-10 bg-[var(--bg-surface)] px-2 py-0.5 font-semibold">
+              Track
+            </span>
+            {barIndices.map((bar) => {
               const isActiveBar = isPlaying && playbackMode === "song" && songBar === bar;
               return (
-                <span
+                <button
                   key={bar}
+                  type="button"
+                  onClick={() => handleScrubBar(bar)}
+                  title={`Jump to Bar ${bar + 1}`}
                   style={
                     isActiveBar
                       ? {
@@ -96,14 +126,14 @@ export function SongGrid() {
                         }
                       : undefined
                   }
-                  className={`rounded border px-2 py-0.5 text-center font-mono ${
+                  className={`rounded border px-2 py-0.5 text-center font-mono transition ${
                     isActiveBar
                       ? "font-bold"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   Bar {bar + 1}
-                </span>
+                </button>
               );
             })}
           </div>
@@ -111,12 +141,13 @@ export function SongGrid() {
           {TRACK_INDICES.map((trackIndex) => (
             <div
               key={trackIndex}
-              className="grid grid-cols-[80px_repeat(8,minmax(0,1fr))] items-center gap-1"
+              style={{ gridTemplateColumns }}
+              className="grid items-center gap-1"
             >
-              <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-2 text-xs font-medium text-[var(--text-secondary)]">
+              <span className="sticky left-0 z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-2 text-xs font-medium text-[var(--text-secondary)]">
                 Track {trackIndex + 1}
               </span>
-              {BAR_INDICES.map((bar) => {
+              {barIndices.map((bar) => {
                 const clip = songClips.find(
                   (c) =>
                     c.trackIndex === trackIndex &&

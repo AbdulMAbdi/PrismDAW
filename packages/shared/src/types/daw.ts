@@ -31,6 +31,7 @@ export interface Channel {
   color: string;
   volume: number;
   pan: number;
+  reverbSend: number; // 0..1
   muted: boolean;
   solo: boolean;
   synthParams?: SynthParams;

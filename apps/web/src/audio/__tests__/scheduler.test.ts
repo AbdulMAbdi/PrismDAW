@@ -63,4 +63,8 @@ describe("LookaheadScheduler timing loop", () => {
     vi.advanceTimersByTime(100);
     expect(scheduled).toHaveLength(2);
   });
+
+  it.todo("halts interval on pause() without resetting currentStep, and resumes from paused step");
+  it.todo("seeks to an arbitrary step via seek(step) and aligns nextNoteTime cleanly");
+  it.todo("formats step counts and BPM into MM:SS strings via formatStepTime");
 });

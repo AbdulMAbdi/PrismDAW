@@ -7,7 +7,6 @@ import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
 
 const MELODIC_KINDS: readonly ChannelKind[] = ["piano", "guitar", "synth"];
-const STEP_INDICES = Array.from({ length: 16 }, (_, index) => index);
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
 const SCALE_MODES = [
   "Piano Keys (B/W)",
@@ -190,7 +189,10 @@ export function PianoRoll() {
     deletePianoNote(activePattern.id, selectedChannel.id, noteId);
   };
 
-  const activeStepIndex = currentStep % 16;
+  const totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);
+  const stepIndices = Array.from({ length: totalSteps }, (_, index) => index);
+  const activeStepIndex = currentStep % totalSteps;
+  const gridTemplateColumns = `64px repeat(${totalSteps}, minmax(36px, 1fr))`;
 
   return (
     <section className="daw-panel rounded-xl p-4 select-none">
@@ -201,8 +203,8 @@ export function PianoRoll() {
             Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            C3–B4 (2 octaves) &middot; {notes.length} note(s) &middot; Drag note to resize, click
-            to remove
+            C3–B4 (2 octaves) &middot; {totalSteps} steps &middot; {notes.length} note(s) &middot;
+            Drag note to resize, click to remove
           </p>
         </div>
 
@@ -288,17 +290,18 @@ export function PianoRoll() {
       </div>
 
       {/* Scrollable 2-Octave Piano Grid */}
-      <div className="daw-scroll max-h-80 overflow-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
-        <div className="min-w-[680px]">
+      <div className="daw-scroll max-h-80 overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
+        <div style={{ minWidth: `${64 + totalSteps * 38}px` }}>
           {/* Step Column Header */}
           <div
             ref={gridRef}
-            className="sticky top-0 z-10 grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] font-mono text-[10px] text-[var(--text-muted)]"
+            style={{ gridTemplateColumns }}
+            className="sticky top-0 z-20 grid border-b border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] font-mono text-[10px] text-[var(--text-muted)]"
           >
-            <div className="border-r border-[var(--border-strong)] px-2 py-1.5 text-center font-semibold">
+            <div className="sticky left-0 z-30 border-r border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-1.5 text-center font-semibold">
               Pitch
             </div>
-            {STEP_INDICES.map((stepIdx) => {
+            {stepIndices.map((stepIdx) => {
               const isBeatStart = stepIdx % 4 === 0;
               const isPlayhead = isPlaying && activeStepIndex === stepIdx;
               return (
@@ -334,9 +337,10 @@ export function PianoRoll() {
             return (
               <div
                 key={row.midi}
-                className="grid grid-cols-[64px_repeat(16,minmax(0,1fr))] border-b border-[var(--border-subtle)]"
+                style={{ gridTemplateColumns }}
+                className="grid border-b border-[var(--border-subtle)]"
               >
-                {/* Left Piano Key Audition Button */}
+                {/* Sticky Left Piano Key Audition Button */}
                 <button
                   type="button"
                   onClick={() => void handleAuditionPitch(row.midi)}
@@ -352,14 +356,14 @@ export function PianoRoll() {
                         ? "var(--text-primary)"
                         : "var(--text-muted)",
                   }}
-                  className="flex h-6 items-center justify-between border-r border-[var(--border-strong)] px-2 font-mono text-[10px] transition hover:brightness-110"
+                  className="sticky left-0 z-10 flex h-6 items-center justify-between border-r border-[var(--border-strong)] px-2 font-mono text-[10px] transition hover:brightness-110"
                 >
                   <span className={isRoot ? "font-bold" : "font-medium"}>{row.label}</span>
                   <span className="text-[9px] opacity-60">{row.midi}</span>
                 </button>
 
-                {/* 16 Step Cells */}
-                {STEP_INDICES.map((stepIdx) => {
+                {/* Dynamic Step Cells */}
+                {stepIndices.map((stepIdx) => {
                   const isBeatStart = stepIdx % 4 === 0;
                   const isPlayhead = isPlaying && activeStepIndex === stepIdx;
                   const activeNote = notes.find(
