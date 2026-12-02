@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { AudioFrequencyBands, ShaderPresetId, ShaderUniforms } from "@prismdaw/shared";
-import { getAudioAnalyser } from "@/audio/engineSingleton";
+import type { ShaderPresetId, ShaderUniforms } from "@prismdaw/shared";
+import { readAudioFrequencyBands } from "@/audio/engineSingleton";
 import { useJamStore } from "@/store/useJamStore";
 
 const SHADER_PRESETS: readonly { id: ShaderPresetId; label: string }[] = [
@@ -14,6 +14,158 @@ const SHADER_PRESETS: readonly { id: ShaderPresetId; label: string }[] = [
 
 type WebGLContextType = WebGL2RenderingContext | WebGLRenderingContext;
 
+interface CompiledPreset {
+  program: WebGLProgram;
+  aPosition: number;
+  uTime: WebGLUniformLocation | null;
+  uResolution: WebGLUniformLocation | null;
+  uBass: WebGLUniformLocation | null;
+  uMid: WebGLUniformLocation | null;
+  uTreble: WebGLUniformLocation | null;
+  uIntensity: WebGLUniformLocation | null;
+  uSpeed: WebGLUniformLocation | null;
+  uColorShift: WebGLUniformLocation | null;
+}
+
+const VERTEX_SHADER_SOURCE = `
+  attribute vec2 a_position;
+  void main() {
+    gl_Position = vec4(a_position, 0.0, 1.0);
+  }
+`;
+
+const FRAGMENT_HEADER = `
+  precision mediump float;
+  uniform float u_time;
+  uniform vec2 u_resolution;
+  uniform float u_bass;
+  uniform float u_mid;
+  uniform float u_treble;
+  uniform float u_intensity;
+  uniform float u_speed;
+  uniform float u_colorShift;
+
+  vec3 palette(float t) {
+    vec3 a = vec3(0.5, 0.5, 0.5);
+    vec3 b = vec3(0.5, 0.5, 0.5);
+    vec3 c = vec3(1.0, 1.0, 1.0);
+    vec3 d = vec3(0.10 + u_colorShift, 0.35 + u_colorShift * 0.5, 0.65);
+    return a + b * cos(6.28318 * (c * t + d));
+  }
+`;
+
+const FRAGMENT_SHADERS: Record<ShaderPresetId, string> = {
+  "prism-wave": `
+    ${FRAGMENT_HEADER}
+    void main() {
+      vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+      float t = u_time * u_speed;
+      float wave = sin(uv.x * (4.0 + u_mid * 6.0) + t * 2.0) * (0.2 + u_bass * 0.45);
+      float dist = abs(uv.y - wave);
+      float glow = (0.03 + u_bass * 0.06) / max(dist, 0.015);
+      float shimmer = sin(uv.x * 14.0 - t * 4.0) * 0.5 + 0.5;
+      vec3 col = palette(uv.x * 0.35 + t * 0.12 + u_treble * 0.3) * glow * (0.45 + u_intensity);
+      col += vec3(0.15, 0.45, 0.75) * shimmer * u_treble * 0.25;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+  "neon-tunnel": `
+    ${FRAGMENT_HEADER}
+    void main() {
+      vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+      float t = u_time * u_speed;
+      float r = length(uv);
+      float a = atan(uv.y, uv.x);
+      float rings = sin(10.0 / max(r, 0.08) - t * 3.5 + u_bass * 4.0);
+      float rays = cos(a * 6.0 + t + u_mid * 3.0);
+      float mask = smoothstep(0.15, 0.95, abs(rings * rays));
+      vec3 col = palette(r * 0.8 - t * 0.2 + u_treble * 0.25) * mask * (0.4 + u_intensity + u_bass * 0.8);
+      col *= smoothstep(1.8, 0.05, r);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+  "plasma-grid": `
+    ${FRAGMENT_HEADER}
+    void main() {
+      vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+      float t = u_time * u_speed;
+      vec2 grid = fract(uv * (3.5 + u_bass * 2.5) + vec2(t * 0.2, -t * 0.15)) - 0.5;
+      float line = 0.025 / max(min(abs(grid.x), abs(grid.y)), 0.012);
+      float plasma = sin(uv.x * 3.0 + t) + cos(uv.y * 3.0 - t * 1.2) + sin((uv.x + uv.y) * 2.5 + u_mid * 4.0);
+      vec3 col = palette(plasma * 0.2 + t * 0.1) * (0.25 + line * 0.22 * (0.5 + u_treble + u_intensity));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+  "void-pulse": `
+    ${FRAGMENT_HEADER}
+    void main() {
+      vec2 uv = (gl_FragCoord.xy * 2.0 - u_resolution) / min(u_resolution.x, u_resolution.y);
+      float t = u_time * u_speed;
+      float r = length(uv);
+      float pulseRadius = 0.35 + u_bass * 0.45 + sin(t * 2.0) * 0.05;
+      float ring = 0.035 / max(abs(r - pulseRadius), 0.014);
+      float aura = exp(-r * (2.2 - u_mid * 0.9)) * (0.35 + u_treble * 0.8);
+      vec3 col = palette(r * 0.6 - t * 0.15) * (ring * (0.4 + u_intensity) + aura);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
+function compileShader(
+  gl: WebGLContextType,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function createPresetProgram(
+  gl: WebGLContextType,
+  vertexShader: WebGLShader,
+  fragmentSource: string,
+): CompiledPreset | null {
+  const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
+  if (!fragmentShader) return null;
+
+  const program = gl.createProgram();
+  if (!program) {
+    gl.deleteShader(fragmentShader);
+    return null;
+  }
+
+  gl.attachShader(program, vertexShader);
+  gl.attachShader(program, fragmentShader);
+  gl.linkProgram(program);
+  // Fragment shader is linked into program and can be flagged for deletion immediately
+  gl.deleteShader(fragmentShader);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  return {
+    program,
+    aPosition: gl.getAttribLocation(program, "a_position"),
+    uTime: gl.getUniformLocation(program, "u_time"),
+    uResolution: gl.getUniformLocation(program, "u_resolution"),
+    uBass: gl.getUniformLocation(program, "u_bass"),
+    uMid: gl.getUniformLocation(program, "u_mid"),
+    uTreble: gl.getUniformLocation(program, "u_treble"),
+    uIntensity: gl.getUniformLocation(program, "u_intensity"),
+    uSpeed: gl.getUniformLocation(program, "u_speed"),
+    uColorShift: gl.getUniformLocation(program, "u_colorShift"),
+  };
+}
+
 export interface ShaderCanvasProps {
   className?: string;
   showControls?: boolean;
@@ -23,15 +175,45 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
   const shaderUniforms = useJamStore((s) => s.shaderUniforms);
   const updateShaderUniforms = useJamStore((s) => s.updateShaderUniforms);
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const uniformsRef = useRef<ShaderUniforms>(shaderUniforms);
-  const bandsRef = useRef<AudioFrequencyBands>({ bass: 0, mid: 0, treble: 0 });
+
+  // Direct DOM refs for 60fps overlay updates without React re-renders
+  const fpsRef = useRef<HTMLSpanElement | null>(null);
+  const bassBarRef = useRef<HTMLDivElement | null>(null);
+  const midBarRef = useRef<HTMLDivElement | null>(null);
+  const trebleBarRef = useRef<HTMLDivElement | null>(null);
+
   const [webglStatus, setWebglStatus] = useState<"ready" | "fallback">("ready");
+  const [showOverlay, setShowOverlay] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Keep latest uniforms synced into a mutable ref so the 60fps loop never re-subscribes
   useEffect(() => {
     uniformsRef.current = shaderUniforms;
   }, [shaderUniforms]);
+
+  // Track fullscreen state changes (including Escape key exit)
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      await document.exitFullscreen();
+    } else if (typeof el.requestFullscreen === "function") {
+      await el.requestFullscreen();
+    }
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -45,15 +227,36 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
     }
 
     if (!gl) {
-      // Safe fallback for headless/test environments or browsers without WebGL
       const rafFallback = window.requestAnimationFrame(() => setWebglStatus("fallback"));
       return () => {
         window.cancelAnimationFrame(rafFallback);
       };
     }
 
-    // TODO(ui): compile vertex/fragment shaders per presetId and cache uniform locations
-    // TODO(ui): bind full-screen quad vertex buffer (a_position) for fragment shader pass
+    // 1. Compile shared vertex shader & per-preset fragment programs
+    const vertexShader = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
+    const programs = new Map<ShaderPresetId, CompiledPreset>();
+
+    if (vertexShader) {
+      for (const preset of SHADER_PRESETS) {
+        const compiled = createPresetProgram(gl, vertexShader, FRAGMENT_SHADERS[preset.id]);
+        if (compiled) {
+          programs.set(preset.id, compiled);
+        }
+      }
+      gl.deleteShader(vertexShader);
+    }
+
+    // 2. Create & bind full-screen quad vertex buffer (TRIANGLE_STRIP)
+    const quadBuffer = gl.createBuffer();
+    if (quadBuffer) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+        gl.STATIC_DRAW,
+      );
+    }
 
     const syncCanvasSize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -72,44 +275,83 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
     resizeObserver?.observe(canvas);
 
     let frameId = 0;
-    const startMs = performance.now();
+    let activePresetId: ShaderPresetId | null = null;
+    let frameCount = 0;
+    let lastFpsSampleMs = performance.now();
+    const startMs = lastFpsSampleMs;
 
     const renderFrame = (nowMs: number) => {
       const elapsedSec = (nowMs - startMs) / 1000;
-      const analyser = getAudioAnalyser();
-      const bands = analyser ? analyser.getBands() : { bass: 0, mid: 0, treble: 0 };
-      bandsRef.current = bands;
-
+      const bands = readAudioFrequencyBands();
       const u = uniformsRef.current;
-      // Minimal WebGL clear pass modulated by FFT bands & uniforms until full shader pipeline is wired
-      const r = Math.min(1, 0.04 + bands.bass * u.bassReactivity * u.intensity * 0.45);
-      const g = Math.min(1, 0.05 + bands.mid * u.midReactivity * u.intensity * 0.35);
-      const b = Math.min(
-        1,
-        0.1 +
-          bands.treble * u.trebleReactivity * u.intensity * 0.5 +
-          Math.abs(Math.sin(elapsedSec * u.speed + u.colorShift * Math.PI)) * 0.06,
-      );
 
-      // TODO(ui): upload u_time, u_resolution, u_bass, u_mid, u_treble, and preset uniforms then gl.drawArrays(...)
-      gl.clearColor(r, g, b, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      // Update FPS & band meter DOM refs directly (zero React re-renders)
+      frameCount += 1;
+      if (nowMs - lastFpsSampleMs >= 500) {
+        const fps = Math.round((frameCount * 1000) / (nowMs - lastFpsSampleMs));
+        if (fpsRef.current) fpsRef.current.textContent = `${fps} FPS`;
+        frameCount = 0;
+        lastFpsSampleMs = nowMs;
+      }
+      if (bassBarRef.current) bassBarRef.current.style.width = `${Math.round(bands.bass * 100)}%`;
+      if (midBarRef.current) midBarRef.current.style.width = `${Math.round(bands.mid * 100)}%`;
+      if (trebleBarRef.current) {
+        trebleBarRef.current.style.width = `${Math.round(bands.treble * 100)}%`;
+      }
+
+      const preset = programs.get(u.presetId) ?? programs.get("prism-wave");
+      if (preset && quadBuffer) {
+        if (activePresetId !== u.presetId) {
+          gl.useProgram(preset.program);
+          gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+          if (preset.aPosition >= 0) {
+            gl.enableVertexAttribArray(preset.aPosition);
+            gl.vertexAttribPointer(preset.aPosition, 2, gl.FLOAT, false, 0, 0);
+          }
+          activePresetId = u.presetId;
+        }
+
+        // 3. Upload uniforms and draw full-screen quad
+        gl.uniform1f(preset.uTime, elapsedSec);
+        gl.uniform2f(preset.uResolution, canvas.width, canvas.height);
+        gl.uniform1f(preset.uBass, bands.bass * u.bassReactivity);
+        gl.uniform1f(preset.uMid, bands.mid * u.midReactivity);
+        gl.uniform1f(preset.uTreble, bands.treble * u.trebleReactivity);
+        gl.uniform1f(preset.uIntensity, u.intensity);
+        gl.uniform1f(preset.uSpeed, u.speed);
+        gl.uniform1f(preset.uColorShift, u.colorShift);
+
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      } else {
+        gl.clearColor(0.04, 0.05, 0.09, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
 
       frameId = window.requestAnimationFrame(renderFrame);
     };
 
     frameId = window.requestAnimationFrame(renderFrame);
 
+    // 4. Clean up WebGL resources on unmount
     return () => {
       window.cancelAnimationFrame(frameId);
       resizeObserver?.disconnect();
-      // TODO(ui): delete compiled WebGL programs, shaders, and vertex buffers on unmount
+      for (const compiled of programs.values()) {
+        gl.deleteProgram(compiled.program);
+      }
+      programs.clear();
+      if (quadBuffer) {
+        gl.deleteBuffer(quadBuffer);
+      }
     };
   }, []);
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative h-52 w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+      <div
+        ref={containerRef}
+        className="relative h-52 w-full overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+      >
         {webglStatus === "fallback" ? (
           <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-950 via-violet-950/30 to-cyan-950/30 text-xs text-zinc-400">
             WebGL unavailable — visualizer running in fallback mode
@@ -117,10 +359,55 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
         ) : (
           <canvas
             ref={canvasRef}
-            className={className ?? "h-full w-full block"}
+            className={className ?? "block h-full w-full"}
             aria-label="Audio-reactive WebGL shader canvas"
           />
         )}
+
+        {/* Live FPS & Band Meter Overlay */}
+        {showOverlay && webglStatus === "ready" ? (
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-1 rounded bg-zinc-950/70 px-2 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur-sm">
+            <span ref={fpsRef} className="text-cyan-300">
+              60 FPS
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="w-7 text-zinc-400">BAS</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+                <div ref={bassBarRef} className="h-full bg-cyan-400" style={{ width: "0%" }} />
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-7 text-zinc-400">MID</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+                <div ref={midBarRef} className="h-full bg-violet-400" style={{ width: "0%" }} />
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-7 text-zinc-400">TRB</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-zinc-800">
+                <div ref={trebleBarRef} className="h-full bg-amber-400" style={{ width: "0%" }} />
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Top-Right Quick Actions (Overlay & Fullscreen) */}
+        <div className="absolute top-2 right-2 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowOverlay((prev) => !prev)}
+            className="rounded border border-zinc-700/80 bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-sm transition hover:border-zinc-500 hover:text-white"
+          >
+            {showOverlay ? "Hide HUD" : "Show HUD"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            className="rounded border border-zinc-700/80 bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-300 backdrop-blur-sm transition hover:border-cyan-500 hover:text-cyan-200"
+          >
+            {isFullscreen ? "Exit" : "Fullscreen"}
+          </button>
+        </div>
       </div>
 
       {showControls ? (
@@ -143,7 +430,6 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
             </select>
           </div>
 
-          {/* TODO(ui): add interactive preset polish (fullscreen toggle, live FPS/band meter overlay) */}
           <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
             <label className="flex flex-col gap-1 text-zinc-400">
               <span>Intensity ({shaderUniforms.intensity.toFixed(2)})</span>

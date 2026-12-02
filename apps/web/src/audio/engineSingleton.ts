@@ -1,4 +1,4 @@
-import type { Channel, Pattern } from "@prismdaw/shared";
+import type { AudioFrequencyBands, Channel, Pattern } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
@@ -16,6 +16,13 @@ let songStepCounter = 0;
 
 // Queue of scheduled steps waiting for AudioContext.currentTime to catch up
 const visualQueue: ScheduledStepEvent[] = [];
+
+const SILENT_BANDS: Readonly<AudioFrequencyBands> = Object.freeze({
+    bass: 0,
+    mid: 0,
+    treble: 0,
+});
+
 let rafId: number | null = null;
 
 function resetSongPlayback() {
@@ -133,6 +140,13 @@ export function getAudioAnalyser(): AudioAnalyser | null {
     // Returns the active analyser bus without creating an AudioContext before user interaction
     // TODO(audio): keep FFT band reads on mutable refs inside ShaderCanvas rAF loop (never in Zustand state)
     return audioAnalyser;
+}
+
+export function readAudioFrequencyBands(): AudioFrequencyBands {
+    if (!audioAnalyser) {
+        return SILENT_BANDS;
+    }
+    return audioAnalyser.getBands();
 }
 
 export function getAudioEngine(): {

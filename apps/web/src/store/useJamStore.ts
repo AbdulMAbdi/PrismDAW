@@ -11,6 +11,7 @@ import type {
   SongClip,
   Step,
   TransportState,
+  ShaderPresetId,
 } from "@prismdaw/shared";
 
 function createEmptySteps(length = 16): Step[] {
@@ -28,6 +29,20 @@ function createEntityId(prefix: string): string {
 function createNoteId(): string {
   return `note-${crypto.randomUUID().slice(0, 8)}`;
 }
+
+function clampFinite(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+const VALID_SHADER_PRESETS = new Set<ShaderPresetId>([
+  "prism-wave",
+  "neon-tunnel",
+  "plasma-grid",
+  "void-pulse"
+]);
 
 const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
 
@@ -460,16 +475,28 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   updateShaderUniforms: (patch) =>
     set((state) => {
-      // TODO(state): validate ShaderPresetId and clamp numeric uniform ranges
+      const prev = state.shaderUniforms;
+
+      const presetId =
+        patch.presetId && VALID_SHADER_PRESETS.has(patch.presetId)
+          ? patch.presetId
+          : prev.presetId;
+
+      const nextUniforms: ShaderUniforms = {
+        presetId,
+        intensity: clampFinite(patch.intensity, 0, 2, prev.intensity),
+        speed: clampFinite(patch.speed, 0.1, 4, prev.speed),
+        colorShift: clampFinite(patch.colorShift, 0, 1, prev.colorShift),
+        bassReactivity: clampFinite(patch.bassReactivity, 0, 2, prev.bassReactivity),
+        midReactivity: clampFinite(patch.midReactivity, 0, 2, prev.midReactivity),
+        trebleReactivity: clampFinite(patch.trebleReactivity, 0, 2, prev.trebleReactivity),
+      };
+
       // TODO(realtime): emit throttled SHADER_UNIFORMS_UPDATE over JamRoomSocket
       return {
-        shaderUniforms: {
-          ...state.shaderUniforms,
-          ...patch,
-        },
+        shaderUniforms: nextUniforms,
       };
     }),
-
   sendChatMessage: (content) => {
     // TODO(state): emit CHAT_SEND via JamRoomSocket
     void content;

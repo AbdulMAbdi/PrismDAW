@@ -21,9 +21,14 @@ export class SynthEngine {
 
     if (typeof ctx.createAnalyser === "function") {
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.8;
-      // TODO(audio): tune AnalyserNode fftSize and smoothingTimeConstant for shader responsiveness
+      // 1024 FFT (~43 Hz/bin at 44.1 kHz) cleanly separates sub-bass, mid, and treble
+      analyser.fftSize = 1024;
+      // Preserve headroom on stacked drum/chord hits while keeping noise floor clean
+      analyser.minDecibels = -85;
+      analyser.maxDecibels = -15;
+      // Lower symmetric smoothing so AudioAnalyser's asymmetric attack/release controls feel
+      analyser.smoothingTimeConstant = 0.55;
+
       this.compressor.connect(analyser);
       analyser.connect(this.ctx.destination);
       this.analyser = analyser;
