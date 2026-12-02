@@ -1,4 +1,5 @@
 import type { Channel, Pattern } from "@prismdaw/shared";
+import { AudioAnalyser } from "./analyser";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
     LookaheadScheduler,
@@ -10,6 +11,7 @@ import { useJamStore } from "@/store/useJamStore";
 let audioCtx: AudioContext | null = null;
 let synth: SynthEngine | null = null;
 let scheduler: LookaheadScheduler | null = null;
+let audioAnalyser: AudioAnalyser | null = null;
 let songStepCounter = 0;
 
 // Queue of scheduled steps waiting for AudioContext.currentTime to catch up
@@ -127,18 +129,27 @@ function stopVisualSyncLoop(): void {
     visualQueue.length = 0;
 }
 
+export function getAudioAnalyser(): AudioAnalyser | null {
+    // Returns the active analyser bus without creating an AudioContext before user interaction
+    // TODO(audio): keep FFT band reads on mutable refs inside ShaderCanvas rAF loop (never in Zustand state)
+    return audioAnalyser;
+}
+
 export function getAudioEngine(): {
     audioCtx: AudioContext;
     synth: SynthEngine;
     scheduler: LookaheadScheduler;
+    analyser: AudioAnalyser;
 } {
     if (typeof window === "undefined") {
         throw new Error("Audio engine can only be initialized in the browser");
     }
 
-    if (!audioCtx || !synth || !scheduler) {
+    if (!audioCtx || !synth || !scheduler || !audioAnalyser) {
         const ctx = new AudioContext();
         const engine = new SynthEngine(ctx);
+        const analyser = new AudioAnalyser();
+        analyser.attachAnalyser(engine.analyser);
 
         const loop = new LookaheadScheduler(
             ctx,
@@ -223,9 +234,10 @@ export function getAudioEngine(): {
         audioCtx = ctx;
         synth = engine;
         scheduler = loop;
+        audioAnalyser = analyser;
     }
 
-    return { audioCtx, synth, scheduler };
+    return { audioCtx, synth, scheduler, analyser: audioAnalyser };
 }
 
 export async function toggleTransportPlayback(): Promise<void> {

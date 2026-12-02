@@ -7,6 +7,7 @@ export function midiToFrequency(midi: number): number {
 export class SynthEngine {
   private ctx: BaseAudioContext;
   public masterGain: GainNode;
+  public readonly analyser: AnalyserNode | null;
   private compressor: DynamicsCompressorNode;
   private noiseBuffer: AudioBuffer;
   private guitarBufferCache = new Map<number, AudioBuffer>();
@@ -17,7 +18,20 @@ export class SynthEngine {
     this.masterGain.gain.value = 0.8;
     this.compressor = ctx.createDynamicsCompressor();
     this.masterGain.connect(this.compressor);
-    this.compressor.connect(this.ctx.destination);
+
+    if (typeof ctx.createAnalyser === "function") {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.8;
+      // TODO(audio): tune AnalyserNode fftSize and smoothingTimeConstant for shader responsiveness
+      this.compressor.connect(analyser);
+      analyser.connect(this.ctx.destination);
+      this.analyser = analyser;
+    } else {
+      this.compressor.connect(this.ctx.destination);
+      this.analyser = null;
+    }
+
     this.noiseBuffer = this.createNoiseBuffer();
   }
 

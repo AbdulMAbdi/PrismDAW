@@ -104,3 +104,27 @@ describe("useJamStore — Day 3 multi-pattern & song clips", () => {
         expect(updated.songBar).toBe(0);
     });
 });
+
+describe("useJamStore — Day 4 shader uniforms", () => {
+    it("merges partial ShaderUniforms patches while preserving untouched fields", () => {
+        const before = useJamStore.getState().shaderUniforms;
+
+        useJamStore.getState().updateShaderUniforms({
+            presetId: "neon-tunnel",
+            intensity: 0.9,
+            bassReactivity: 0.95,
+        });
+
+        const after = useJamStore.getState().shaderUniforms;
+        expect(after.presetId).toBe("neon-tunnel");
+        expect(after.intensity).toBe(0.9);
+        expect(after.bassReactivity).toBe(0.95);
+        expect(after.speed).toBe(before.speed);
+        expect(after.colorShift).toBe(before.colorShift);
+        expect(after.midReactivity).toBe(before.midReactivity);
+        expect(after.trebleReactivity).toBe(before.trebleReactivity);
+    });
+
+    it.todo("clamps out-of-range numeric shader uniform values");
+    it.todo("emits throttled SHADER_UNIFORMS_UPDATE diffs over JamRoomSocket");
+});

@@ -460,7 +460,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   updateShaderUniforms: (patch) =>
     set((state) => {
-      // TODO(state): emit SHADER_UNIFORMS_UPDATE throttled for multiplayer sync
+      // TODO(state): validate ShaderPresetId and clamp numeric uniform ranges
+      // TODO(realtime): emit throttled SHADER_UNIFORMS_UPDATE over JamRoomSocket
       return {
         shaderUniforms: {
           ...state.shaderUniforms,
