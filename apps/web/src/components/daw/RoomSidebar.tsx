@@ -1,19 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import { PresenceBar } from "@/components/daw/PresenceBar";
+import { RoomChat } from "@/components/daw/RoomChat";
 import { useJamStore } from "@/store/useJamStore";
 
 export function RoomSidebar() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState<"chat" | "voice">("chat");
-  const [draft, setDraft] = useState("");
   const [inVoice, setInVoice] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [pushToTalk, setPushToTalk] = useState(true);
 
   const presence = useJamStore((s) => s.presence);
-  const chatMessages = useJamStore((s) => s.chatMessages);
-  const sendChatMessage = useJamStore((s) => s.sendChatMessage);
 
   if (isCollapsed) {
     return (
@@ -30,7 +29,7 @@ export function RoomSidebar() {
   }
 
   return (
-    <aside className="flex w-full flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-80 lg:border-t-0 lg:border-l">
+    <aside className="flex w-full min-w-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:sticky lg:top-[57px] lg:h-[calc(100vh-57px)] lg:w-80 lg:shrink-0 lg:border-t-0 lg:border-l">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2.5">
         <div className="flex gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
           <button
@@ -66,56 +65,10 @@ export function RoomSidebar() {
         </button>
       </div>
 
-      {activeTab === "chat" ? (
-        <div className="flex flex-1 flex-col justify-between overflow-hidden p-3">
-          <div className="daw-scroll flex-1 space-y-2 overflow-y-auto pr-1 text-xs text-[var(--text-secondary)]">
-            {chatMessages.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-control)] p-4 text-center text-[var(--text-muted)]">
-                Room chat ready. Connect WebSocket to stream live messages.
-              </p>
-            ) : (
-              chatMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-2.5"
-                >
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    {msg.displayName}:{" "}
-                  </span>
-                  <span>{msg.content}</span>
-                </div>
-              ))
-            )}
-          </div>
+      <PresenceBar />
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!draft.trim()) return;
-              sendChatMessage(draft.trim());
-              setDraft("");
-            }}
-            className="mt-3 flex gap-2 border-t border-[var(--border-subtle)] pt-3"
-          >
-            <input
-              type="text"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Message room..."
-              className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              style={{
-                backgroundColor: "var(--accent-primary)",
-                color: "var(--accent-primary-contrast)",
-              }}
-              className="rounded-md px-3 py-1.5 text-xs font-semibold transition hover:opacity-90"
-            >
-              Send
-            </button>
-          </form>
-        </div>
+      {activeTab === "chat" ? (
+        <RoomChat />
       ) : (
         <div className="daw-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-3 text-xs">
           <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-3">

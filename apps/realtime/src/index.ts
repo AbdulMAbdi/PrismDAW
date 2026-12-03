@@ -7,8 +7,8 @@ export type { Env };
 const ROOM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function extractRoomId(url: URL): string | null {
-  const match = /^\/(?:rooms|ws)\/([^/]+)$/.exec(url.pathname);
-  const candidate = match?.[1] ?? url.searchParams.get("roomId");
+  const match = /^\/(?:rooms\/([^/]+)(?:\/ws)?|ws\/([^/]+))$/.exec(url.pathname);
+  const candidate = match?.[1] ?? match?.[2] ?? url.searchParams.get("roomId");
   if (!candidate || !ROOM_ID_PATTERN.test(candidate)) {
     return null;
   }

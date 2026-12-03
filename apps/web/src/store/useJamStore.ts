@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   Channel,
   ChatMessage,
+  ConnectionStatus,
   Pattern,
   PianoNote,
   PlaybackMode,
@@ -180,8 +181,14 @@ export interface JamStoreState {
   shaderUniforms: ShaderUniforms;
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
+  connectionStatus: ConnectionStatus;
+  localUserId: string;
+  lastAppliedSeq: number;
   selectedPianoChannelId: string;
   lastNoteDurationSteps: number;
+  setConnectionStatus: (status: ConnectionStatus) => void;
+  connectRoom: (roomId: string) => void;
+  disconnectRoom: () => void;
   togglePlay: () => void;
   pauseTransport: () => void;
   stopTransport: () => void;
@@ -247,8 +254,19 @@ export const useJamStore = create<JamStoreState>((set) => ({
     },
   ],
   chatMessages: [],
+  connectionStatus: "disconnected",
+  localUserId: "local-host",
+  lastAppliedSeq: 0,
   selectedPianoChannelId: "piano",
   lastNoteDurationSteps: 2,
+  setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
+  connectRoom: (roomId) => {
+    // TODO(realtime): connect JamRoomSocket singleton to roomId and send ROOM_JOIN
+    void roomId;
+  },
+  disconnectRoom: () => {
+    // TODO(realtime): disconnect JamRoomSocket singleton and reset connectionStatus/lastAppliedSeq
+  },
   togglePlay: () =>
     set((state) => {
       const nextPlaying = !state.transport.isPlaying;
@@ -472,6 +490,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
           ? Math.max(0, nextLength - 1)
           : state.transport.currentStep;
 
+      // TODO(realtime): emit PATTERN_LENGTH_UPDATE over JamRoomSocket
       return {
         patterns: {
           ...state.patterns,
@@ -497,6 +516,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       const nextReverbSend = clampFinite(value, 0, 1, channel.reverbSend ?? 0);
       if (nextReverbSend === channel.reverbSend) return state;
 
+      // TODO(realtime): emit CHANNEL_REVERB_UPDATE over JamRoomSocket
       return {
         channels: {
           ...state.channels,
@@ -519,6 +539,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         lengthBars: Math.max(1, Math.floor(clip.lengthBars)),
       };
 
+      // TODO(realtime): emit SONG_CLIP_UPSERT over JamRoomSocket
       const exists = state.songClips.some((c) => c.id === id);
       return {
         songClips: exists
@@ -528,9 +549,12 @@ export const useJamStore = create<JamStoreState>((set) => ({
     }),
 
   deleteSongClip: (clipId) =>
-    set((state) => ({
-      songClips: state.songClips.filter((c) => c.id !== clipId),
-    })),
+    set((state) => {
+      // TODO(realtime): emit SONG_CLIP_DELETE over JamRoomSocket
+      return {
+        songClips: state.songClips.filter((c) => c.id !== clipId),
+      };
+    }),
 
   selectPianoChannel: (channelId) =>
     set((state) => {
@@ -553,6 +577,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         ? existingNotes.map((n) => (n.id === resolvedNote.id ? resolvedNote : n))
         : [...existingNotes, resolvedNote];
 
+      // TODO(realtime): emit NOTE_UPSERT over JamRoomSocket
       return {
         lastNoteDurationSteps: Math.max(1, Math.min(pattern.lengthSteps, note.durationSteps)),
         patterns: {
@@ -576,7 +601,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       const existingNotes = pattern.notesByChannel[channelId] ?? [];
       const updatedNotes = existingNotes.filter((n) => n.id !== noteId);
 
-      // TODO(realtime): emit NOTE_DELETE over JamRoomSocket on Day 5
+      // TODO(realtime): emit NOTE_DELETE over JamRoomSocket
       return {
         patterns: {
           ...state.patterns,
@@ -610,19 +635,50 @@ export const useJamStore = create<JamStoreState>((set) => ({
         trebleReactivity: clampFinite(patch.trebleReactivity, 0, 2, prev.trebleReactivity),
       };
 
-      // TODO(realtime): emit throttled SHADER_UNIFORMS_UPDATE over JamRoomSocket
+      // TODO(realtime): emit throttled (e.g. 50-100ms) SHADER_UNIFORMS_UPDATE over JamRoomSocket
       return {
         shaderUniforms: nextUniforms,
       };
     }),
 
   sendChatMessage: (content) => {
-    // TODO(state): emit CHAT_SEND via JamRoomSocket
+    // TODO(realtime): emit CHAT_SEND via JamRoomSocket (server broadcasts authoritative CHAT_MESSAGE)
     void content;
   },
 
-  applyServerMessage: (message) => {
-    // TODO(state): reconcile authoritative ServerMessage diffs and sequence numbers into store slices
-    void message;
-  },
+  applyServerMessage: (message) =>
+    set((state) => {
+      // TODO(state): reject stale out-of-order messages where "seq" in message && message.seq <= state.lastAppliedSeq
+      // TODO(state): guard against echo loops when "senderId" in message && message.senderId === state.localUserId
+      switch (message.type) {
+        case "ROOM_SNAPSHOT":
+          // TODO(state): hydrate channels, patterns, songClips, transport, shaderUniforms, presence, chatMessages, and lastAppliedSeq from message.snapshot
+          return state;
+        case "PATTERN_STEP_TOGGLE":
+        case "PATTERN_UPSERT":
+        case "PATTERN_LENGTH_UPDATE":
+        case "NOTE_UPSERT":
+        case "NOTE_DELETE":
+        case "CHANNEL_REVERB_UPDATE":
+        case "SONG_CLIP_UPSERT":
+        case "SONG_CLIP_DELETE":
+        case "TRANSPORT_UPDATE":
+        case "SHADER_UNIFORMS_UPDATE":
+          // TODO(state): apply authoritative DAW/shader delta directly to store slices without re-emitting to JamRoomSocket and advance lastAppliedSeq
+          return state;
+        case "PRESENCE_UPDATE":
+          // TODO(state): replace presence list with message.users and advance lastAppliedSeq
+          return state;
+        case "CHAT_MESSAGE":
+          // TODO(state): append message.message to chatMessages (deduping by id) and advance lastAppliedSeq
+          return state;
+        case "PATTERN_LOCK_CHANGED":
+        case "EVENT_LOG_APPEND":
+        case "WEBRTC_OFFER":
+        case "WEBRTC_ANSWER":
+        case "WEBRTC_ICE_CANDIDATE":
+        case "ERROR":
+          return state;
+      }
+    }),
 }));

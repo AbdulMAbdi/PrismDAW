@@ -3,6 +3,8 @@ import type { ShaderUniforms } from "./shader";
 
 export type UserRole = "HOST" | "PERFORMER" | "SPECTATOR";
 
+export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
+
 export interface PresenceUser {
   userId: string;
   displayName: string;
@@ -37,7 +39,7 @@ export interface RoomSnapshot {
   roomId: string;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
-  songClips: Record<string, SongClip>;
+  songClips: SongClip[];
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
   presence: PresenceUser[];
@@ -56,14 +58,22 @@ export type ClientMessage =
       velocity?: number;
     }
   | { type: "PATTERN_UPSERT"; pattern: Pattern }
+  | { type: "PATTERN_LENGTH_UPDATE"; patternId: string; lengthSteps: number }
   | { type: "NOTE_UPSERT"; patternId: string; channelId: string; note: PianoNote }
   | { type: "NOTE_DELETE"; patternId: string; channelId: string; noteId: string }
+  | { type: "CHANNEL_REVERB_UPDATE"; channelId: string; reverbSend: number }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; clipId: string }
   | { type: "TRANSPORT_UPDATE"; patch: Partial<TransportState> }
   | { type: "PATTERN_LOCK_ACQUIRE"; patternId: string }
   | { type: "PATTERN_LOCK_RELEASE"; patternId: string }
   | { type: "SHADER_UNIFORMS_UPDATE"; patch: Partial<ShaderUniforms> }
+  | {
+      type: "PRESENCE_UPDATE";
+      patch: Partial<
+        Pick<PresenceUser, "displayName" | "activePatternId" | "isInVoice" | "isMuted" | "isSpeaking">
+      >;
+    }
   | { type: "CHAT_SEND"; content: string }
   | { type: "VOICE_STATE_UPDATE"; isInVoice: boolean; isMuted: boolean }
   | { type: "WEBRTC_OFFER"; targetUserId: string; sdp: string }
@@ -77,22 +87,29 @@ export type ClientMessage =
     };
 
 export type ServerMessage =
-  | { type: "ROOM_STATE_SYNC"; seq: number; snapshot: RoomSnapshot }
+  | { type: "ROOM_SNAPSHOT"; seq: number; senderId: string; snapshot: RoomSnapshot }
   | {
-      type: "PATTERN_STEP_UPDATED";
+      type: "PATTERN_STEP_TOGGLE";
       seq: number;
-      actorId: string;
+      senderId: string;
       patternId: string;
       channelId: string;
       stepIndex: number;
       active: boolean;
       velocity?: number;
     }
-  | { type: "PATTERN_UPSERTED"; seq: number; actorId: string; pattern: Pattern }
+  | { type: "PATTERN_UPSERT"; seq: number; senderId: string; pattern: Pattern }
+  | {
+      type: "PATTERN_LENGTH_UPDATE";
+      seq: number;
+      senderId: string;
+      patternId: string;
+      lengthSteps: number;
+    }
   | {
       type: "NOTE_UPSERT";
       seq: number;
-      actorId: string;
+      senderId: string;
       patternId: string;
       channelId: string;
       note: PianoNote;
@@ -100,19 +117,31 @@ export type ServerMessage =
   | {
       type: "NOTE_DELETE";
       seq: number;
-      actorId: string;
+      senderId: string;
       patternId: string;
       channelId: string;
       noteId: string;
     }
-  | { type: "SONG_CLIP_UPSERTED"; seq: number; actorId: string; clip: SongClip }
-  | { type: "SONG_CLIP_DELETED"; seq: number; actorId: string; clipId: string }
-  | { type: "TRANSPORT_UPDATED"; seq: number; actorId: string; patch: Partial<TransportState> }
-  | { type: "PATTERN_LOCK_CHANGED"; patternId: string; lockedByUserId: string | null }
-  | { type: "SHADER_UNIFORMS_UPDATED"; actorId: string; patch: Partial<ShaderUniforms> }
-  | { type: "PRESENCE_SYNC"; users: PresenceUser[] }
-  | { type: "CHAT_BROADCAST"; message: ChatMessage }
-  | { type: "EVENT_LOG_APPEND"; entry: EventLogEntry }
+  | {
+      type: "CHANNEL_REVERB_UPDATE";
+      seq: number;
+      senderId: string;
+      channelId: string;
+      reverbSend: number;
+    }
+  | { type: "SONG_CLIP_UPSERT"; seq: number; senderId: string; clip: SongClip }
+  | { type: "SONG_CLIP_DELETE"; seq: number; senderId: string; clipId: string }
+  | { type: "TRANSPORT_UPDATE"; seq: number; senderId: string; patch: Partial<TransportState> }
+  | { type: "PATTERN_LOCK_CHANGED"; seq: number; senderId: string; patternId: string; lockedByUserId: string | null }
+  | {
+      type: "SHADER_UNIFORMS_UPDATE";
+      seq: number;
+      senderId: string;
+      patch: Partial<ShaderUniforms>;
+    }
+  | { type: "PRESENCE_UPDATE"; seq: number; senderId: string; users: PresenceUser[] }
+  | { type: "CHAT_MESSAGE"; seq: number; senderId: string; message: ChatMessage }
+  | { type: "EVENT_LOG_APPEND"; seq: number; senderId: string; entry: EventLogEntry }
   | { type: "WEBRTC_OFFER"; fromUserId: string; sdp: string }
   | { type: "WEBRTC_ANSWER"; fromUserId: string; sdp: string }
   | {
