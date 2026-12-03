@@ -858,6 +858,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
           };
         }
 
+        case "VOICE_STATE_UPDATE":
+          // TODO(realtime): update presence entry isInVoice/isMuted/isSpeaking on VOICE_STATE_UPDATE
+          return { lastAppliedSeq: message.seq };
+
         case "EVENT_LOG_APPEND":
         case "WEBRTC_OFFER":
         case "WEBRTC_ANSWER":

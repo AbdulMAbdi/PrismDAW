@@ -112,6 +112,22 @@ export function RoomSidebar() {
               />
               <span>Push-to-Talk mode</span>
             </label>
+
+            <button
+              type="button"
+              onPointerDown={() => {
+                // TODO(ui): wire VoiceChatManager.startPushToTalk()
+              }}
+              onPointerUp={() => {
+                // TODO(ui): wire VoiceChatManager.stopPushToTalk()
+              }}
+              onPointerLeave={() => {
+                // TODO(ui): wire VoiceChatManager.stopPushToTalk() on pointer leave
+              }}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+            >
+              Hold to Talk (PTT)
+            </button>
           </div>
 
           <div className="space-y-2">

@@ -76,7 +76,8 @@ export type ClientMessage =
     >;
   }
   | { type: "CHAT_SEND"; content: string }
-  | { type: "VOICE_STATE_UPDATE"; isInVoice: boolean; isMuted: boolean }
+  // TODO(realtime): validate voice state payloads and WebRTC SDP/ICE signaling frames
+  | { type: "VOICE_STATE_UPDATE"; isInVoice: boolean; isMuted: boolean; isSpeaking?: boolean }
   | { type: "WEBRTC_OFFER"; targetUserId: string; sdp: string }
   | { type: "WEBRTC_ANSWER"; targetUserId: string; sdp: string }
   | {
@@ -150,6 +151,16 @@ export type ServerMessage =
   | { type: "PRESENCE_UPDATE"; seq: number; senderId: string; users: PresenceUser[] }
   | { type: "CHAT_MESSAGE"; seq: number; senderId: string; message: ChatMessage }
   | { type: "EVENT_LOG_APPEND"; seq: number; senderId: string; entry: EventLogEntry }
+  // TODO(realtime): handle targeted WebRTC signaling relay and room-wide voice state broadcasts
+  | {
+    type: "VOICE_STATE_UPDATE";
+    seq: number;
+    senderId: string;
+    userId: string;
+    isInVoice: boolean;
+    isMuted: boolean;
+    isSpeaking: boolean;
+  }
   | { type: "WEBRTC_OFFER"; fromUserId: string; sdp: string }
   | { type: "WEBRTC_ANSWER"; fromUserId: string; sdp: string }
   | {

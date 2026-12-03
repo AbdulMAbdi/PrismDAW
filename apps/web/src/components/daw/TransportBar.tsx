@@ -89,6 +89,14 @@ export function TransportBar({ roomId }: { roomId: string }) {
     applyTheme(nextTheme);
   };
 
+  const handleSaveLoadClick = () => {
+    // TODO(ui): open Save/Load Project modal wired to /api/projects
+  };
+
+  const handleExportWavClick = () => {
+    // TODO(ui): trigger offline WAV render via renderProjectToWav and download .wav file
+  };
+
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   const patternLengthSteps = Math.max(1, activePattern?.lengthSteps ?? 16);
 
@@ -327,6 +335,24 @@ export function TransportBar({ roomId }: { roomId: string }) {
             <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
             <span>/ {totalTimeLabel}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={handleSaveLoadClick}
+            title="Save or load project snapshot (Phase 5)"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            Save / Load
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportWavClick}
+            title="Export pattern or song to .wav (Phase 5)"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] transition hover:border-[var(--accent-primary)]"
+          >
+            Export .wav
+          </button>
 
           <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
             <span className="text-[10px] font-semibold tracking-wider uppercase">Theme</span>

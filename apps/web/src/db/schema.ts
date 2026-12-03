@@ -8,7 +8,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { Channel, ShaderUniforms, Step } from "@prismdaw/shared";
+import type { Channel, RoomSnapshot, ShaderUniforms, Step } from "@prismdaw/shared";
 
 export const roomRoleEnum = pgEnum("room_role", ["HOST", "PERFORMER", "SPECTATOR"]);
 
@@ -87,4 +87,13 @@ export const eventLogs = pgTable("event_logs", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-// TODO(db): add composite indexes on patterns(room_id), song_clips(room_id), and event_logs(room_id, created_at)
+export const savedProjects = pgTable("saved_projects", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  roomId: text("room_id").notNull(),
+  name: text("name").notNull(),
+  snapshot: jsonb("snapshot").$type<RoomSnapshot>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// TODO(db): add composite indexes on saved_projects(room_id, updated_at desc), patterns(room_id), song_clips(room_id), and event_logs(room_id, created_at)

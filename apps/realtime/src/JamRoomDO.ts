@@ -723,9 +723,11 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "VOICE_STATE_UPDATE": {
+        // TODO(realtime): validate voice state transitions and broadcast VOICE_STATE_UPDATE alongside PRESENCE_UPDATE
+        const isSpeaking = message.isSpeaking ?? false;
         this.roomState.presence = this.roomState.presence.map((u) =>
           u.userId === senderId
-            ? { ...u, isInVoice: message.isInVoice, isMuted: message.isMuted }
+            ? { ...u, isInVoice: message.isInVoice, isMuted: message.isMuted, isSpeaking }
             : u,
         );
         this.roomState.seq += 1;
@@ -767,6 +769,7 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "WEBRTC_OFFER": {
+        // TODO(realtime): validate targetUserId presence and SDP payload size before relaying offer
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
           this.sendToSocket(target, {
@@ -779,6 +782,7 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "WEBRTC_ANSWER": {
+        // TODO(realtime): validate targetUserId presence and SDP payload size before relaying answer
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
           this.sendToSocket(target, {
@@ -791,6 +795,7 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "WEBRTC_ICE_CANDIDATE": {
+        // TODO(realtime): validate ICE candidate payload and rate-limit per socket before relaying
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
           this.sendToSocket(target, {
