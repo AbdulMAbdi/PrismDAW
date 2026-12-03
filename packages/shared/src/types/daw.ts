@@ -54,6 +54,7 @@ export interface Pattern {
   lengthSteps: number;
   stepsByChannel: Record<string, Step[]>;
   notesByChannel: Record<string, PianoNote[]>;
+  reverbByChannel: Record<string, number>;
   lockedByUserId: string | null;
 }
 

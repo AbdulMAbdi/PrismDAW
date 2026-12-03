@@ -1,4 +1,9 @@
 import { create } from "zustand";
+import {
+  createDefaultReverbByChannel,
+  createDefaultRoomSnapshot,
+  createEmptySteps,
+} from "@prismdaw/shared";
 import type {
   Channel,
   ChatMessage,
@@ -13,14 +18,42 @@ import type {
   Step,
   TransportState,
   ShaderPresetId,
+  ClientMessage
 } from "@prismdaw/shared";
+import { getJamRoomSocket, type ConnectOptions } from "@/realtime/jamRoomSocket";
+import { getOrCreateSessionIdentity } from "@/realtime/sessionIdentity";
 
-function createEmptySteps(length = 16): Step[] {
-  return Array.from({ length }, (_, index) => ({
-    index,
-    active: false,
-    velocity: 0.85,
-  }));
+const SHADER_EMIT_THROTTLE_MS = 75;
+const initialSnapshot = createDefaultRoomSnapshot();
+
+function isLocalUserSpectator(state: { presence: PresenceUser[]; localUserId: string }): boolean {
+  return state.presence.find((u) => u.userId === state.localUserId)?.role === "SPECTATOR";
+}
+
+let shaderThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingShaderPatch: Partial<ShaderUniforms> | null = null;
+
+function emitClientMessage(message: ClientMessage): void {
+  const socket = getJamRoomSocket();
+  if (socket.getStatus() === "connected") {
+    socket.send(message);
+  }
+}
+
+function emitThrottledShaderUpdate(patch: Partial<ShaderUniforms>): void {
+  pendingShaderPatch = { ...pendingShaderPatch, ...patch };
+  if (shaderThrottleTimer !== null) return;
+
+  shaderThrottleTimer = setTimeout(() => {
+    shaderThrottleTimer = null;
+    if (pendingShaderPatch) {
+      emitClientMessage({
+        type: "SHADER_UNIFORMS_UPDATE",
+        patch: pendingShaderPatch,
+      });
+      pendingShaderPatch = null;
+    }
+  }, SHADER_EMIT_THROTTLE_MS);
 }
 
 function createEntityId(prefix: string): string {
@@ -47,132 +80,6 @@ const VALID_SHADER_PRESETS = new Set<ShaderPresetId>([
 
 const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
 
-const DEFAULT_CHANNELS: Record<string, Channel> = {
-  kick: {
-    id: "kick",
-    name: "Kick 808",
-    kind: "kick",
-    color: "#22d3ee",
-    volume: 0.9,
-    pan: 0,
-    reverbSend: 0,
-    muted: false,
-    solo: false,
-  },
-  snare: {
-    id: "snare",
-    name: "Snare Clap",
-    kind: "snare",
-    color: "#f472b6",
-    volume: 0.8,
-    pan: 0,
-    reverbSend: 0.1,
-    muted: false,
-    solo: false,
-  },
-  hihat: {
-    id: "hihat",
-    name: "Closed Hat",
-    kind: "hihat",
-    color: "#facc15",
-    volume: 0.7,
-    pan: 0.1,
-    reverbSend: 0.05,
-    muted: false,
-    solo: false,
-  },
-  synth: {
-    id: "synth",
-    name: "Prism Lead",
-    kind: "synth",
-    color: "#a78bfa",
-    volume: 0.75,
-    pan: -0.05,
-    reverbSend: 0.2,
-    muted: false,
-    solo: false,
-    synthParams: {
-      waveform: "sawtooth",
-      attack: 0.01,
-      decay: 0.18,
-      sustain: 0.5,
-      release: 0.25,
-      cutoff: 2400,
-      resonance: 3.5,
-      detune: 8,
-      gain: 0.75,
-    },
-  },
-  piano: {
-    id: "piano",
-    name: "Prism Keys",
-    kind: "piano",
-    color: "#38bdf8",
-    volume: 0.8,
-    pan: -0.1,
-    reverbSend: 0.25,
-    muted: false,
-    solo: false,
-  },
-  guitar: {
-    id: "guitar",
-    name: "Nylon Pluck",
-    kind: "guitar",
-    color: "#fb923c",
-    volume: 0.8,
-    pan: 0.1,
-    reverbSend: 0.2,
-    muted: false,
-    solo: false,
-  },
-};
-
-function createSeededSteps(activeIndices: number[], length = 16): Step[] {
-  const activeSet = new Set(activeIndices);
-  return Array.from({ length }, (_, index) => ({
-    index,
-    active: activeSet.has(index),
-    velocity: 0.85,
-  }));
-}
-
-const DEFAULT_PATTERNS: Record<string, Pattern> = {
-  "pat-1": {
-    id: "pat-1",
-    name: "Pattern 1",
-    color: "#8b5cf6",
-    lengthSteps: 16,
-    lockedByUserId: null,
-    stepsByChannel: {
-      kick: createSeededSteps([0, 4, 8, 12]),
-      snare: createSeededSteps([4, 12]),
-      hihat: createSeededSteps([0, 2, 4, 6, 8, 10, 12, 14]),
-      synth: createEmptySteps(),
-      piano: createEmptySteps(),
-      guitar: createEmptySteps(),
-    },
-    notesByChannel: {
-      piano: [
-        { id: "note-1", midi: 60, startStep: 0, durationSteps: 3, velocity: 0.8 },  // C4
-        { id: "note-2", midi: 64, startStep: 4, durationSteps: 3, velocity: 0.78 }, // E4
-        { id: "note-3", midi: 67, startStep: 8, durationSteps: 3, velocity: 0.82 }, // G4
-        { id: "note-4", midi: 71, startStep: 12, durationSteps: 4, velocity: 0.85 }, // B4
-      ],
-      guitar: [],
-    },
-  },
-};
-
-const DEFAULT_CLIPS: SongClip[] = [
-  {
-    id: "clip-init-1",
-    patternId: "pat-1",
-    trackIndex: 0,
-    startBar: 0,
-    lengthBars: 1,
-  },
-];
-
 export interface JamStoreState {
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
@@ -182,19 +89,20 @@ export interface JamStoreState {
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
   connectionStatus: ConnectionStatus;
+  hostUserId: string | null;
   localUserId: string;
   lastAppliedSeq: number;
   selectedPianoChannelId: string;
   lastNoteDurationSteps: number;
   setConnectionStatus: (status: ConnectionStatus) => void;
-  connectRoom: (roomId: string) => void;
+  setLocalUserId: (userId: string) => void;
+  connectRoom: (roomId: string, options?: ConnectOptions) => void;
   disconnectRoom: () => void;
   togglePlay: () => void;
   pauseTransport: () => void;
   stopTransport: () => void;
   toggleLoop: () => void;
   setBpm: (bpm: number) => void;
-  setMode: (mode: PlaybackMode) => void;
   setPlaybackMode: (mode: PlaybackMode) => void;
   setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
@@ -215,57 +123,52 @@ export interface JamStoreState {
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
   applyServerMessage: (message: ServerMessage) => void;
-}
+};
 
 export const useJamStore = create<JamStoreState>((set) => ({
-  channels: DEFAULT_CHANNELS,
-  patterns: DEFAULT_PATTERNS,
-  songClips: DEFAULT_CLIPS,
-  transport: {
-    isPlaying: false,
-    bpm: 124,
-    mode: "pattern",
-    playbackMode: "pattern",
-    currentStep: 0,
-    currentBar: 0,
-    songBar: 0,
-    activePatternId: "pat-1",
-    loopEnabled: true,
-  },
-  shaderUniforms: {
-    presetId: "prism-wave",
-    intensity: 0.75,
-    speed: 1.0,
-    colorShift: 0.35,
-    bassReactivity: 0.85,
-    midReactivity: 0.6,
-    trebleReactivity: 0.5,
-  },
-  presence: [
-    {
-      userId: "local-host",
-      displayName: "You (Host)",
-      role: "HOST",
-      color: "#22d3ee",
-      activePatternId: "pat-1",
-      isInVoice: false,
-      isMuted: false,
-      isSpeaking: false,
-    },
-  ],
+  channels: initialSnapshot.channels,
+  patterns: initialSnapshot.patterns,
+  songClips: initialSnapshot.songClips,
+  transport: initialSnapshot.transport,
+  shaderUniforms: initialSnapshot.shaderUniforms,
+  presence: [],
   chatMessages: [],
   connectionStatus: "disconnected",
-  localUserId: "local-host",
+  hostUserId: initialSnapshot.hostUserId ?? null,
+  localUserId: "",
   lastAppliedSeq: 0,
   selectedPianoChannelId: "piano",
   lastNoteDurationSteps: 2,
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
-  connectRoom: (roomId) => {
-    // TODO(realtime): connect JamRoomSocket singleton to roomId and send ROOM_JOIN
-    void roomId;
+  setLocalUserId: (localUserId) => set({ localUserId }),
+  connectRoom: (roomId, options) => {
+    const socket = getJamRoomSocket();
+    const identity = getOrCreateSessionIdentity();
+    const userId = options?.userId ?? identity.userId;
+    const displayName = options?.displayName ?? identity.displayName;
+
+    set({ connectionStatus: "connecting", localUserId: userId, lastAppliedSeq: 0 });
+    socket.connect(roomId, {
+      userId,
+      displayName,
+      color: options?.color,
+      role: options?.role,
+    });
+    socket.send({
+      type: "ROOM_JOIN",
+      roomId,
+      displayName,
+    });
   },
+
   disconnectRoom: () => {
-    // TODO(realtime): disconnect JamRoomSocket singleton and reset connectionStatus/lastAppliedSeq
+    getJamRoomSocket().disconnect();
+    if (shaderThrottleTimer !== null) {
+      clearTimeout(shaderThrottleTimer);
+      shaderThrottleTimer = null;
+      pendingShaderPatch = null;
+    }
+    set({ connectionStatus: "disconnected", lastAppliedSeq: 0 });
   },
   togglePlay: () =>
     set((state) => {
@@ -308,7 +211,15 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   setBpm: (bpm) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      if (!Number.isFinite(bpm)) return state;
       const clampedBpm = Math.max(40, Math.min(240, Math.round(bpm)));
+      if (state.transport.bpm === clampedBpm) return state;
+
+      emitClientMessage({
+        type: "TRANSPORT_UPDATE",
+        patch: { bpm: clampedBpm },
+      });
       return {
         transport: {
           ...state.transport,
@@ -317,16 +228,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
-  setMode: (mode) =>
-    set((state) => {
-      // TODO(state): switch scheduler playback mode and emit TRANSPORT_UPDATE
-      return {
-        transport: {
-          ...state.transport,
-          mode,
-        },
-      };
-    }),
+
 
   setPlaybackMode: (mode) =>
     set((state) => ({
@@ -337,7 +239,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
         currentStep: 0,
         songBar: 0,
       },
-    })),
+    })
+    ),
 
   setCurrentStep: (currentStep) =>
     set((state) => ({
@@ -349,6 +252,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   toggleStep: (patternId, channelId, stepIndex) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const pattern = state.patterns[patternId];
       if (!pattern) return state;
 
@@ -361,7 +265,17 @@ export const useJamStore = create<JamStoreState>((set) => ({
         idx === stepIndex ? { ...step, active: !step.active } : step
       );
 
-      // TODO(realtime): emit PATTERN_STEP_TOGGLE over JamRoomSocket on Day 4
+      const toggledStep = updatedSteps[stepIndex];
+      if (toggledStep) {
+        emitClientMessage({
+          type: "PATTERN_STEP_TOGGLE",
+          patternId,
+          channelId,
+          stepIndex,
+          active: toggledStep.active,
+          velocity: toggledStep.velocity,
+        });
+      }
       return {
         patterns: {
           ...state.patterns,
@@ -378,6 +292,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   createPattern: (name) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const id = createEntityId("pat");
       const index = Object.keys(state.patterns).length;
       const patternName = name?.trim() ? name.trim() : `Pattern ${index + 1}`;
@@ -406,8 +321,12 @@ export const useJamStore = create<JamStoreState>((set) => ({
         lockedByUserId: null,
         stepsByChannel,
         notesByChannel,
+        reverbByChannel: createDefaultReverbByChannel(),
       };
-
+      emitClientMessage({
+        type: "PATTERN_UPSERT",
+        pattern: newPattern,
+      });
       return {
         patterns: {
           ...state.patterns,
@@ -436,6 +355,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
   selectPattern: (patternId) =>
     set((state) => {
       if (!state.patterns[patternId]) return state;
+      emitClientMessage({
+        type: "PRESENCE_UPDATE",
+        patch: { activePatternId: patternId },
+      });
       return {
         transport: {
           ...state.transport,
@@ -447,6 +370,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   setPatternLength: (patternId, lengthSteps) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const pattern = state.patterns[patternId];
       if (!pattern || !Number.isFinite(lengthSteps)) return state;
 
@@ -490,7 +414,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
           ? Math.max(0, nextLength - 1)
           : state.transport.currentStep;
 
-      // TODO(realtime): emit PATTERN_LENGTH_UPDATE over JamRoomSocket
+      emitClientMessage({ type: "PATTERN_LENGTH_UPDATE", patternId, lengthSteps: nextLength });
       return {
         patterns: {
           ...state.patterns,
@@ -510,19 +434,31 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   setChannelReverbSend: (channelId, value) =>
     set((state) => {
-      const channel = state.channels[channelId];
-      if (!channel) return state;
+      if (isLocalUserSpectator(state)) return state;
+      const patternId = state.transport.activePatternId;
+      if (!patternId) return state;
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
 
-      const nextReverbSend = clampFinite(value, 0, 1, channel.reverbSend ?? 0);
-      if (nextReverbSend === channel.reverbSend) return state;
+      const currentReverb = pattern.reverbByChannel?.[channelId] ?? 0;
+      const nextReverbSend = clampFinite(value, 0, 1, currentReverb);
+      if (nextReverbSend === currentReverb) return state;
 
-      // TODO(realtime): emit CHANNEL_REVERB_UPDATE over JamRoomSocket
+      emitClientMessage({
+        type: "CHANNEL_REVERB_UPDATE",
+        patternId,
+        channelId,
+        reverbSend: nextReverbSend,
+      });
       return {
-        channels: {
-          ...state.channels,
-          [channelId]: {
-            ...channel,
-            reverbSend: nextReverbSend,
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            reverbByChannel: {
+              ...(pattern.reverbByChannel ?? {}),
+              [channelId]: nextReverbSend,
+            },
           },
         },
       };
@@ -530,6 +466,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   upsertSongClip: (clip) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const id = clip.id ?? createEntityId("clip");
       const nextClip: SongClip = {
         ...clip,
@@ -539,7 +476,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         lengthBars: Math.max(1, Math.floor(clip.lengthBars)),
       };
 
-      // TODO(realtime): emit SONG_CLIP_UPSERT over JamRoomSocket
+      emitClientMessage({ type: "SONG_CLIP_UPSERT", clip: nextClip });
       const exists = state.songClips.some((c) => c.id === id);
       return {
         songClips: exists
@@ -550,7 +487,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   deleteSongClip: (clipId) =>
     set((state) => {
-      // TODO(realtime): emit SONG_CLIP_DELETE over JamRoomSocket
+      if (isLocalUserSpectator(state)) return state;
+      emitClientMessage({ type: "SONG_CLIP_DELETE", clipId });
       return {
         songClips: state.songClips.filter((c) => c.id !== clipId),
       };
@@ -564,6 +502,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   upsertPianoNote: (patternId, channelId, note) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const pattern = state.patterns[patternId];
       if (!pattern) return state;
       const resolvedNote: PianoNote = {
@@ -577,7 +516,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         ? existingNotes.map((n) => (n.id === resolvedNote.id ? resolvedNote : n))
         : [...existingNotes, resolvedNote];
 
-      // TODO(realtime): emit NOTE_UPSERT over JamRoomSocket
+      emitClientMessage({ type: "NOTE_UPSERT", patternId, channelId, note: resolvedNote });
       return {
         lastNoteDurationSteps: Math.max(1, Math.min(pattern.lengthSteps, note.durationSteps)),
         patterns: {
@@ -595,13 +534,14 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   deletePianoNote: (patternId, channelId, noteId) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const pattern = state.patterns[patternId];
       if (!pattern) return state;
 
       const existingNotes = pattern.notesByChannel[channelId] ?? [];
       const updatedNotes = existingNotes.filter((n) => n.id !== noteId);
 
-      // TODO(realtime): emit NOTE_DELETE over JamRoomSocket
+      emitClientMessage({ type: "NOTE_DELETE", patternId, channelId, noteId });
       return {
         patterns: {
           ...state.patterns,
@@ -618,6 +558,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   updateShaderUniforms: (patch) =>
     set((state) => {
+      if (isLocalUserSpectator(state)) return state;
       const prev = state.shaderUniforms;
 
       const presetId =
@@ -635,44 +576,288 @@ export const useJamStore = create<JamStoreState>((set) => ({
         trebleReactivity: clampFinite(patch.trebleReactivity, 0, 2, prev.trebleReactivity),
       };
 
-      // TODO(realtime): emit throttled (e.g. 50-100ms) SHADER_UNIFORMS_UPDATE over JamRoomSocket
+      emitThrottledShaderUpdate(patch);
       return {
         shaderUniforms: nextUniforms,
       };
     }),
 
   sendChatMessage: (content) => {
-    // TODO(realtime): emit CHAT_SEND via JamRoomSocket (server broadcasts authoritative CHAT_MESSAGE)
-    void content;
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    emitClientMessage({ type: "CHAT_SEND", content: trimmed });
   },
 
   applyServerMessage: (message) =>
     set((state) => {
-      // TODO(state): reject stale out-of-order messages where "seq" in message && message.seq <= state.lastAppliedSeq
-      // TODO(state): guard against echo loops when "senderId" in message && message.senderId === state.localUserId
+      // 1. Reject stale or out-of-order messages (ROOM_SNAPSHOT always hydrates)
+      if (
+        message.type !== "ROOM_SNAPSHOT" &&
+        "seq" in message &&
+        message.seq <= state.lastAppliedSeq
+      ) {
+        return state;
+      }
+
+      // 2. Guard against echo loops for optimistic DAW mutations, while advancing lastAppliedSeq
+      const isEchoedMutation =
+        message.type !== "ROOM_SNAPSHOT" &&
+        message.type !== "CHAT_MESSAGE" &&
+        message.type !== "PRESENCE_UPDATE" &&
+        "senderId" in message &&
+        message.senderId === state.localUserId;
+
+      if (isEchoedMutation) {
+        return "seq" in message ? { lastAppliedSeq: message.seq } : state;
+      }
+
       switch (message.type) {
-        case "ROOM_SNAPSHOT":
-          // TODO(state): hydrate channels, patterns, songClips, transport, shaderUniforms, presence, chatMessages, and lastAppliedSeq from message.snapshot
-          return state;
-        case "PATTERN_STEP_TOGGLE":
+        case "ROOM_SNAPSHOT": {
+          const { snapshot } = message;
+          const nextPatterns =
+            Object.keys(snapshot.patterns).length > 0 ? snapshot.patterns : state.patterns;
+          const fallbackPatternId = Object.keys(nextPatterns)[0] ?? null;
+          return {
+            channels:
+              Object.keys(snapshot.channels).length > 0 ? snapshot.channels : state.channels,
+            patterns: nextPatterns,
+            songClips: snapshot.songClips,
+            transport: {
+              ...snapshot.transport,
+              activePatternId: snapshot.transport.activePatternId ?? state.transport.activePatternId ?? fallbackPatternId,
+            },
+            shaderUniforms: snapshot.shaderUniforms,
+            presence: snapshot.presence,
+            chatMessages: snapshot.chatMessages,
+            hostUserId: snapshot.hostUserId ?? state.hostUserId,
+            localUserId: message.localUserId ?? state.localUserId,
+            lastAppliedSeq: message.seq,
+          };
+        }
+
+        case "PATTERN_STEP_TOGGLE": {
+          const pattern = state.patterns[message.patternId];
+          const steps = pattern?.stepsByChannel[message.channelId];
+          if (!pattern || !steps || message.stepIndex < 0 || message.stepIndex >= steps.length) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const updatedSteps = steps.map((step, idx) =>
+            idx === message.stepIndex
+              ? {
+                ...step,
+                active: message.active,
+                velocity: message.velocity ?? step.velocity,
+              }
+              : step,
+          );
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                stepsByChannel: {
+                  ...pattern.stepsByChannel,
+                  [message.channelId]: updatedSteps,
+                },
+              },
+            },
+          };
+        }
+
         case "PATTERN_UPSERT":
-        case "PATTERN_LENGTH_UPDATE":
-        case "NOTE_UPSERT":
-        case "NOTE_DELETE":
-        case "CHANNEL_REVERB_UPDATE":
-        case "SONG_CLIP_UPSERT":
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.pattern.id]: message.pattern,
+            },
+          };
+
+        case "PATTERN_LENGTH_UPDATE": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern || !Number.isFinite(message.lengthSteps)) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const nextLength = Math.max(1, Math.min(8, Math.round(message.lengthSteps / 16))) * 16;
+          const nextStepsByChannel: Record<string, Step[]> = {};
+          for (const [chId, steps] of Object.entries(pattern.stepsByChannel)) {
+            nextStepsByChannel[chId] =
+              steps.length >= nextLength
+                ? steps.slice(0, nextLength)
+                : [
+                  ...steps,
+                  ...Array.from({ length: nextLength - steps.length }, (_, offset) => ({
+                    index: steps.length + offset,
+                    active: false,
+                    velocity: 0.85,
+                  })),
+                ];
+          }
+          const nextNotesByChannel: Record<string, PianoNote[]> = {};
+          for (const [chId, notes] of Object.entries(pattern.notesByChannel)) {
+            nextNotesByChannel[chId] = notes
+              .filter((n) => n.startStep < nextLength)
+              .map((n) => ({
+                ...n,
+                durationSteps: Math.max(1, Math.min(n.durationSteps, nextLength - n.startStep)),
+              }));
+          }
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                lengthSteps: nextLength,
+                stepsByChannel: nextStepsByChannel,
+                notesByChannel: nextNotesByChannel,
+              },
+            },
+          };
+        }
+
+        case "NOTE_UPSERT": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern) return { lastAppliedSeq: message.seq };
+          const existing = pattern.notesByChannel[message.channelId] ?? [];
+          const hasNote = existing.some((n) => n.id === message.note.id);
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                notesByChannel: {
+                  ...pattern.notesByChannel,
+                  [message.channelId]: hasNote
+                    ? existing.map((n) => (n.id === message.note.id ? message.note : n))
+                    : [...existing, message.note],
+                },
+              },
+            },
+          };
+        }
+
+        case "NOTE_DELETE": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern) return { lastAppliedSeq: message.seq };
+          const existing = pattern.notesByChannel[message.channelId] ?? [];
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                notesByChannel: {
+                  ...pattern.notesByChannel,
+                  [message.channelId]: existing.filter((n) => n.id !== message.noteId),
+                },
+              },
+            },
+          };
+        }
+
+        case "CHANNEL_REVERB_UPDATE": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern) return { lastAppliedSeq: message.seq };
+          const currentReverb = pattern.reverbByChannel?.[message.channelId] ?? 0;
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                reverbByChannel: {
+                  ...(pattern.reverbByChannel ?? {}),
+                  [message.channelId]: clampFinite(message.reverbSend, 0, 1, currentReverb),
+                },
+              },
+            },
+          };
+        }
+
+        case "SONG_CLIP_UPSERT": {
+          const exists = state.songClips.some((c) => c.id === message.clip.id);
+          return {
+            lastAppliedSeq: message.seq,
+            songClips: exists
+              ? state.songClips.map((c) => (c.id === message.clip.id ? message.clip : c))
+              : [...state.songClips, message.clip],
+          };
+        }
+
         case "SONG_CLIP_DELETE":
+          return {
+            lastAppliedSeq: message.seq,
+            songClips: state.songClips.filter((c) => c.id !== message.clipId),
+          };
+
         case "TRANSPORT_UPDATE":
-        case "SHADER_UNIFORMS_UPDATE":
-          // TODO(state): apply authoritative DAW/shader delta directly to store slices without re-emitting to JamRoomSocket and advance lastAppliedSeq
-          return state;
+          return {
+            lastAppliedSeq: message.seq,
+            transport: {
+              ...state.transport,
+              ...message.patch,
+            },
+          };
+
+        case "SHADER_UNIFORMS_UPDATE": {
+          const prev = state.shaderUniforms;
+          const presetId =
+            message.patch.presetId && VALID_SHADER_PRESETS.has(message.patch.presetId)
+              ? message.patch.presetId
+              : prev.presetId;
+          return {
+            lastAppliedSeq: message.seq,
+            shaderUniforms: {
+              presetId,
+              intensity: clampFinite(message.patch.intensity, 0, 2, prev.intensity),
+              speed: clampFinite(message.patch.speed, 0.1, 4, prev.speed),
+              colorShift: clampFinite(message.patch.colorShift, 0, 1, prev.colorShift),
+              bassReactivity: clampFinite(message.patch.bassReactivity, 0, 2, prev.bassReactivity),
+              midReactivity: clampFinite(message.patch.midReactivity, 0, 2, prev.midReactivity),
+              trebleReactivity: clampFinite(
+                message.patch.trebleReactivity,
+                0,
+                2,
+                prev.trebleReactivity,
+              ),
+            },
+          };
+        }
+
         case "PRESENCE_UPDATE":
-          // TODO(state): replace presence list with message.users and advance lastAppliedSeq
-          return state;
-        case "CHAT_MESSAGE":
-          // TODO(state): append message.message to chatMessages (deduping by id) and advance lastAppliedSeq
-          return state;
-        case "PATTERN_LOCK_CHANGED":
+          return {
+            lastAppliedSeq: message.seq,
+            presence: message.users,
+          };
+
+        case "CHAT_MESSAGE": {
+          const alreadyExists = state.chatMessages.some((m) => m.id === message.message.id);
+          return {
+            lastAppliedSeq: message.seq,
+            chatMessages: alreadyExists
+              ? state.chatMessages
+              : [...state.chatMessages, message.message].slice(-100),
+          };
+        }
+
+        case "PATTERN_LOCK_CHANGED": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern) return { lastAppliedSeq: message.seq };
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                lockedByUserId: message.lockedByUserId,
+              },
+            },
+          };
+        }
+
         case "EVENT_LOG_APPEND":
         case "WEBRTC_OFFER":
         case "WEBRTC_ANSWER":

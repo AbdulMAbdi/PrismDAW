@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { createDefaultRoomSnapshot } from "@prismdaw/shared";
 import type {
   Channel,
   ChatMessage,
@@ -14,6 +15,7 @@ import type {
 } from "@prismdaw/shared";
 import type { Env } from "./env";
 
+
 export interface SocketAttachment {
   userId: string;
   displayName: string;
@@ -23,6 +25,7 @@ export interface SocketAttachment {
 
 export interface AuthoritativeRoomState {
   roomId: string;
+  hostUserId: string | null;
   seq: number;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
@@ -33,60 +36,224 @@ export interface AuthoritativeRoomState {
   chatMessages: ChatMessage[];
 }
 
+
+const PRESENCE_COLORS = [
+  "#22d3ee",
+  "#f472b6",
+  "#a78bfa",
+  "#34d399",
+  "#fbbf24",
+  "#fb923c",
+] as const;
+
+const MAX_CHAT_MESSAGES = 100;
+
 function createInitialRoomState(roomId = "default"): AuthoritativeRoomState {
   return {
-    roomId,
+    ...createDefaultRoomSnapshot(roomId),
+    hostUserId: null,
     seq: 0,
-    channels: {},
-    patterns: {},
-    songClips: [],
-    transport: {
-      isPlaying: false,
-      bpm: 124,
-      mode: "pattern",
-      playbackMode: "pattern",
-      currentStep: 0,
-      currentBar: 0,
-      songBar: 0,
-      activePatternId: null,
-      loopEnabled: true,
-    },
-    shaderUniforms: {
-      presetId: "prism-wave",
-      intensity: 0.75,
-      speed: 1.0,
-      colorShift: 0.35,
-      bassReactivity: 0.85,
-      midReactivity: 0.6,
-      trebleReactivity: 0.5,
-    },
-    presence: [],
-    chatMessages: [],
   };
 }
 
 export class JamRoomDO extends DurableObject<Env> {
   private roomState: AuthoritativeRoomState = createInitialRoomState();
+  private isHydrated = false;
+
+  protected async ensureHydrated(roomId: string): Promise<void> {
+    if (this.isHydrated) return;
+
+    const defaults = createInitialRoomState(roomId);
+    const stored = await this.ctx.storage.get<AuthoritativeRoomState>("roomState");
+
+    if (stored) {
+      const hasChannels = Object.keys(stored.channels).length > 0;
+      const hasPatterns = Object.keys(stored.patterns).length > 0;
+
+      this.roomState = {
+        ...stored,
+        roomId: stored.roomId || roomId,
+        hostUserId: stored.hostUserId ?? null,
+        channels: hasChannels ? stored.channels : defaults.channels,
+        patterns: hasPatterns ? stored.patterns : defaults.patterns,
+        songClips: hasPatterns ? stored.songClips : defaults.songClips,
+        transport: {
+          ...stored.transport,
+          activePatternId:
+            stored.transport.activePatternId ?? defaults.transport.activePatternId,
+        },
+      };
+
+      if (!hasChannels || !hasPatterns) {
+        await this.ctx.storage.put("roomState", this.roomState);
+      }
+    } else {
+      this.roomState = defaults;
+      await this.ctx.storage.put("roomState", this.roomState);
+    }
+
+    this.isHydrated = true;
+  }
+
+  protected canMutateState(ws: WebSocket): boolean {
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    return attachment?.role === "HOST" || attachment?.role === "PERFORMER";
+  }
+
+  protected findSocketByUserId(targetUserId: string): WebSocket | undefined {
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as SocketAttachment | null;
+      if (attachment?.userId === targetUserId) {
+        return socket;
+      }
+    }
+    return undefined;
+  }
+
+  protected async cleanupDisconnectedSocket(ws: WebSocket): Promise<void> {
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    if (!attachment) return;
+
+    const { userId } = attachment;
+
+    // Reconstruct presence excluding the closing socket
+    const prevCount = this.roomState.presence.length;
+    const nextPresence = this.getPresenceList(ws);
+    const stillConnected = nextPresence.some((u) => u.userId === userId);
+
+    let stateChanged = false;
+
+    // 1. Release any pattern soft-locks only if this user has no other active socket
+    if (!stillConnected) {
+      for (const pattern of Object.values(this.roomState.patterns)) {
+        if (pattern.lockedByUserId === userId) {
+          pattern.lockedByUserId = null;
+          this.roomState.seq += 1;
+          stateChanged = true;
+
+          this.broadcast(
+            {
+              type: "PATTERN_LOCK_CHANGED",
+              seq: this.roomState.seq,
+              senderId: userId,
+              patternId: pattern.id,
+              lockedByUserId: null,
+            },
+            ws,
+          );
+        }
+      }
+    }
+
+    // 2. Broadcast updated presence if the user actually left
+    if (nextPresence.length !== prevCount) {
+      this.roomState.seq += 1;
+      stateChanged = true;
+
+      this.broadcast(
+        {
+          type: "PRESENCE_UPDATE",
+          seq: this.roomState.seq,
+          senderId: userId,
+          users: nextPresence,
+        },
+        ws,
+      );
+    }
+
+    // 3. Persist updated seq, locks, and presence in a single storage write
+    if (stateChanged) {
+      await this.ctx.storage.put("roomState", this.roomState);
+    }
+  }
+
+
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
 
+    const url = new URL(request.url);
+    const pathMatch = url.pathname.match(/\/rooms\/([^/]+)\/ws/);
+    const roomId = url.searchParams.get("roomId") ?? pathMatch?.[1] ?? "default";
+
+    await this.ensureHydrated(roomId);
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
 
     this.ctx.acceptWebSocket(server);
 
-    // TODO(realtime): extract roomId & authenticated user metadata and persist via server.serializeAttachment(...)
-    // TODO(realtime): hydrate authoritative roomState from durable storage / DB API before sending ROOM_SNAPSHOT
-    // TODO(realtime): register connected PresenceUser, call this.sendSnapshot(server), and broadcast PRESENCE_UPDATE
-    void request;
+    const existingSockets = this.ctx.getWebSockets();
+    const userId =
+      url.searchParams.get("userId")?.trim() || `user-${crypto.randomUUID().slice(0, 8)}`;
+    const displayName =
+      url.searchParams.get("displayName")?.trim() || `Guest ${existingSockets.length}`;
+    const requestedRole = url.searchParams.get("role")?.trim().toLowerCase();
+
+    let role: UserRole;
+    if (this.roomState.hostUserId === null || this.roomState.hostUserId === userId) {
+      role = "HOST";
+      if (this.roomState.hostUserId !== userId) {
+        this.roomState.hostUserId = userId;
+        await this.ctx.storage.put("roomState", this.roomState);
+      }
+    } else if (requestedRole === "spectator") {
+      role = "SPECTATOR";
+    } else {
+      role = "PERFORMER";
+    }
+
+    const color =
+      url.searchParams.get("color")?.trim() ||
+      PRESENCE_COLORS[(existingSockets.length - 1) % PRESENCE_COLORS.length] ||
+      "#22d3ee";
+
+    const attachment: SocketAttachment = {
+      userId,
+      displayName,
+      role,
+      color,
+    };
+    server.serializeAttachment(attachment);
+
+    const presenceUser: PresenceUser = {
+      userId: attachment.userId,
+      displayName: attachment.displayName,
+      role: attachment.role,
+      color: attachment.color,
+      activePatternId: this.roomState.transport.activePatternId,
+      isInVoice: false,
+      isMuted: false,
+      isSpeaking: false,
+    };
+
+    // Upsert user in presence list (handles reconnects cleanly)
+    const withoutDup = this.roomState.presence.filter((u) => u.userId !== userId);
+    this.roomState.presence = [...withoutDup, presenceUser];
+    this.roomState.seq += 1;
+    await this.ctx.storage.put("roomState", this.roomState);
+
+    // Hydrate the newly connected client with full state (including their own presence)
+    this.sendSnapshot(server);
+
+    // Notify everyone else in the room
+    this.broadcast(
+      {
+        type: "PRESENCE_UPDATE",
+        seq: this.roomState.seq,
+        senderId: userId,
+        users: this.roomState.presence,
+      },
+      server,
+    );
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    await this.ensureHydrated(this.roomState.roomId)
     const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
 
     let parsed: ClientMessage;
@@ -113,81 +280,552 @@ export class JamRoomDO extends DurableObject<Env> {
     reason: string,
     wasClean: boolean,
   ): Promise<void> {
-    // TODO(realtime): release any pattern soft-locks held by this socket
-    // TODO(realtime): remove disconnected user from roomState.presence, increment seq, and broadcast PRESENCE_UPDATE
-    void ws;
+    await this.ensureHydrated(this.roomState.roomId)
     void code;
     void reason;
     void wasClean;
+    await this.cleanupDisconnectedSocket(ws);
   }
 
   override async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
-    // TODO(realtime): log socket error and clean up stale presence/locks
-    void ws;
-    void error;
+    await this.ensureHydrated(this.roomState.roomId)
+    console.error("[JamRoomDO] WebSocket error:", error);
+    await this.cleanupDisconnectedSocket(ws);
   }
+
+
 
   protected async handleClientMessage(
     ws: WebSocket,
     message: ClientMessage,
     senderId: string,
   ): Promise<void> {
-    // TODO(realtime): verify RBAC role from ws.deserializeAttachment() before mutating state
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+
     switch (message.type) {
-      case "ROOM_JOIN":
-      case "SYNC_REQUEST":
-        // TODO(realtime): register presence user on ROOM_JOIN and hydrate client via this.sendSnapshot(ws)
+      case "ROOM_JOIN": {
+        const displayName = message.displayName.trim() || attachment?.displayName || "Guest";
+        if (attachment) {
+          const updatedAttachment: SocketAttachment = { ...attachment, displayName };
+          ws.serializeAttachment(updatedAttachment);
+
+          const existing = this.roomState.presence.find((u) => u.userId === senderId);
+          if (existing) {
+            this.roomState.presence = this.roomState.presence.map((u) =>
+              u.userId === senderId ? { ...u, displayName } : u,
+            );
+          } else {
+            this.roomState.presence = [
+              ...this.roomState.presence,
+              {
+                userId: senderId,
+                displayName,
+                role: attachment.role,
+                color: attachment.color,
+                activePatternId: this.roomState.transport.activePatternId,
+                isInVoice: false,
+                isMuted: false,
+                isSpeaking: false,
+              },
+            ];
+          }
+          this.roomState.seq += 1;
+          await this.ctx.storage.put("roomState", this.roomState);
+          this.broadcast({
+            type: "PRESENCE_UPDATE",
+            seq: this.roomState.seq,
+            senderId,
+            users: this.roomState.presence,
+          });
+        }
         this.sendSnapshot(ws);
         break;
-      case "PATTERN_STEP_TOGGLE":
-      case "PATTERN_UPSERT":
-      case "PATTERN_LENGTH_UPDATE":
-      case "NOTE_UPSERT":
-      case "NOTE_DELETE":
-      case "CHANNEL_REVERB_UPDATE":
-      case "SONG_CLIP_UPSERT":
-      case "SONG_CLIP_DELETE":
-      case "TRANSPORT_UPDATE":
-      case "SHADER_UNIFORMS_UPDATE":
-        // TODO(realtime): mutate authoritative roomState, increment roomState.seq, persist snapshot, and broadcast delta with { seq, senderId }
-        void senderId;
+      }
+
+      case "SYNC_REQUEST": {
+        this.sendSnapshot(ws);
         break;
-      case "PATTERN_LOCK_ACQUIRE":
-      case "PATTERN_LOCK_RELEASE":
-        // TODO(realtime): manage per-pattern soft locks and broadcast PATTERN_LOCK_CHANGED
+      }
+
+      case "PATTERN_STEP_TOGGLE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        const steps = pattern?.stepsByChannel[message.channelId];
+        const targetStep = steps?.[message.stepIndex];
+        if (!pattern || !steps || !targetStep) return;
+
+        pattern.stepsByChannel[message.channelId] = steps.map((step, idx) =>
+          idx === message.stepIndex
+            ? {
+              ...step,
+              active: message.active,
+              velocity: message.velocity ?? step.velocity,
+            }
+            : step,
+        );
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PATTERN_STEP_TOGGLE",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          channelId: message.channelId,
+          stepIndex: message.stepIndex,
+          active: message.active,
+          velocity: message.velocity,
+        });
         break;
-      case "PRESENCE_UPDATE":
-      case "VOICE_STATE_UPDATE":
-        // TODO(realtime): update sender presence entry, increment seq, and broadcast PRESENCE_UPDATE
+      }
+
+      case "PATTERN_UPSERT": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        this.roomState.patterns[message.pattern.id] = message.pattern;
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PATTERN_UPSERT",
+          seq: this.roomState.seq,
+          senderId,
+          pattern: message.pattern,
+        });
         break;
-      case "CHAT_SEND":
-        // TODO(realtime): construct ChatMessage with server timestamp, append to roomState.chatMessages (bounded), increment seq, and broadcast CHAT_MESSAGE
+      }
+
+      case "PATTERN_LENGTH_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern || !Number.isFinite(message.lengthSteps)) return;
+
+        const clampedBars = Math.max(1, Math.min(8, Math.round(message.lengthSteps / 16)));
+        const nextLength = clampedBars * 16;
+
+        for (const [channelId, steps] of Object.entries(pattern.stepsByChannel)) {
+          if (steps.length >= nextLength) {
+            pattern.stepsByChannel[channelId] = steps.slice(0, nextLength);
+          } else {
+            const extra = Array.from({ length: nextLength - steps.length }, (_, offset) => ({
+              index: steps.length + offset,
+              active: false,
+              velocity: 0.85,
+            }));
+            pattern.stepsByChannel[channelId] = [...steps, ...extra];
+          }
+        }
+        for (const [channelId, notes] of Object.entries(pattern.notesByChannel)) {
+          pattern.notesByChannel[channelId] = notes
+            .filter((n) => n.startStep < nextLength)
+            .map((n) => ({
+              ...n,
+              durationSteps: Math.max(1, Math.min(n.durationSteps, nextLength - n.startStep)),
+            }));
+        }
+        pattern.lengthSteps = nextLength;
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PATTERN_LENGTH_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          lengthSteps: nextLength,
+        });
         break;
-      case "WEBRTC_OFFER":
-      case "WEBRTC_ANSWER":
-      case "WEBRTC_ICE_CANDIDATE":
-        // TODO(realtime): relay WebRTC signaling message directly to targetUserId socket
+      }
+
+      case "NOTE_UPSERT": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern) return;
+
+        const existing = pattern.notesByChannel[message.channelId] ?? [];
+        const hasNote = existing.some((n) => n.id === message.note.id);
+        pattern.notesByChannel[message.channelId] = hasNote
+          ? existing.map((n) => (n.id === message.note.id ? message.note : n))
+          : [...existing, message.note];
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "NOTE_UPSERT",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          channelId: message.channelId,
+          note: message.note,
+        });
         break;
+      }
+
+      case "NOTE_DELETE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern) return;
+
+        const existing = pattern.notesByChannel[message.channelId] ?? [];
+        pattern.notesByChannel[message.channelId] = existing.filter(
+          (n) => n.id !== message.noteId,
+        );
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "NOTE_DELETE",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          channelId: message.channelId,
+          noteId: message.noteId,
+        });
+        break;
+      }
+
+      case "CHANNEL_REVERB_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern || !Number.isFinite(message.reverbSend)) return;
+
+        const clamped = Math.max(0, Math.min(1, message.reverbSend));
+        pattern.reverbByChannel = {
+          ...(pattern.reverbByChannel ?? {}),
+          [message.channelId]: clamped,
+        };
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_REVERB_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          channelId: message.channelId,
+          reverbSend: clamped,
+        });
+        break;
+      }
+
+      case "SONG_CLIP_UPSERT": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const exists = this.roomState.songClips.some((c) => c.id === message.clip.id);
+        this.roomState.songClips = exists
+          ? this.roomState.songClips.map((c) => (c.id === message.clip.id ? message.clip : c))
+          : [...this.roomState.songClips, message.clip];
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "SONG_CLIP_UPSERT",
+          seq: this.roomState.seq,
+          senderId,
+          clip: message.clip,
+        });
+        break;
+      }
+
+      case "SONG_CLIP_DELETE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        this.roomState.songClips = this.roomState.songClips.filter(
+          (c) => c.id !== message.clipId,
+        );
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "SONG_CLIP_DELETE",
+          seq: this.roomState.seq,
+          senderId,
+          clipId: message.clipId,
+        });
+        break;
+      }
+
+      case "TRANSPORT_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const sanitizedPatch: Partial<TransportState> = { ...message.patch };
+        if (sanitizedPatch.bpm !== undefined) {
+          if (!Number.isFinite(sanitizedPatch.bpm)) {
+            delete sanitizedPatch.bpm;
+          } else {
+            sanitizedPatch.bpm = Math.max(40, Math.min(240, Math.round(sanitizedPatch.bpm)));
+          }
+        }
+        this.roomState.transport = {
+          ...this.roomState.transport,
+          ...sanitizedPatch,
+        };
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "TRANSPORT_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          patch: sanitizedPatch,
+        });
+        break;
+      }
+
+      case "SHADER_UNIFORMS_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        this.roomState.shaderUniforms = {
+          ...this.roomState.shaderUniforms,
+          ...message.patch,
+        };
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "SHADER_UNIFORMS_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          patch: message.patch,
+        });
+        break;
+      }
+
+      case "PATTERN_LOCK_ACQUIRE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot acquire pattern locks.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern) return;
+
+        if (pattern.lockedByUserId && pattern.lockedByUserId !== senderId) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "PATTERN_LOCKED",
+            message: `Pattern ${pattern.name} is already locked by another user.`,
+          });
+          return;
+        }
+
+        pattern.lockedByUserId = senderId;
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PATTERN_LOCK_CHANGED",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          lockedByUserId: senderId,
+        });
+        break;
+      }
+
+      case "PATTERN_LOCK_RELEASE": {
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern) return;
+
+        if (pattern.lockedByUserId === senderId || attachment?.role === "HOST") {
+          pattern.lockedByUserId = null;
+          this.roomState.seq += 1;
+          await this.ctx.storage.put("roomState", this.roomState);
+          this.broadcast({
+            type: "PATTERN_LOCK_CHANGED",
+            seq: this.roomState.seq,
+            senderId,
+            patternId: message.patternId,
+            lockedByUserId: null,
+          });
+        }
+        break;
+      }
+
+      case "PRESENCE_UPDATE": {
+        this.roomState.presence = this.roomState.presence.map((u) =>
+          u.userId === senderId ? { ...u, ...message.patch } : u,
+        );
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PRESENCE_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          users: this.roomState.presence,
+        });
+        break;
+      }
+
+      case "VOICE_STATE_UPDATE": {
+        this.roomState.presence = this.roomState.presence.map((u) =>
+          u.userId === senderId
+            ? { ...u, isInVoice: message.isInVoice, isMuted: message.isMuted }
+            : u,
+        );
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PRESENCE_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          users: this.roomState.presence,
+        });
+        break;
+      }
+
+      case "CHAT_SEND": {
+        const content = message.content.trim();
+        if (!content) return;
+
+        const chatMessage: ChatMessage = {
+          id: `msg-${crypto.randomUUID().slice(0, 8)}`,
+          roomId: this.roomState.roomId,
+          userId: senderId,
+          displayName: attachment?.displayName ?? "Guest",
+          content: content.slice(0, 500),
+          timestamp: new Date().toISOString(),
+        };
+
+        this.roomState.chatMessages = [...this.roomState.chatMessages, chatMessage].slice(
+          -MAX_CHAT_MESSAGES,
+        );
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHAT_MESSAGE",
+          seq: this.roomState.seq,
+          senderId,
+          message: chatMessage,
+        });
+        break;
+      }
+
+      case "WEBRTC_OFFER": {
+        const target = this.findSocketByUserId(message.targetUserId);
+        if (target) {
+          this.sendToSocket(target, {
+            type: "WEBRTC_OFFER",
+            fromUserId: senderId,
+            sdp: message.sdp,
+          });
+        }
+        break;
+      }
+
+      case "WEBRTC_ANSWER": {
+        const target = this.findSocketByUserId(message.targetUserId);
+        if (target) {
+          this.sendToSocket(target, {
+            type: "WEBRTC_ANSWER",
+            fromUserId: senderId,
+            sdp: message.sdp,
+          });
+        }
+        break;
+      }
+
+      case "WEBRTC_ICE_CANDIDATE": {
+        const target = this.findSocketByUserId(message.targetUserId);
+        if (target) {
+          this.sendToSocket(target, {
+            type: "WEBRTC_ICE_CANDIDATE",
+            fromUserId: senderId,
+            candidate: message.candidate,
+            sdpMid: message.sdpMid,
+            sdpMLineIndex: message.sdpMLineIndex,
+          });
+        }
+        break;
+      }
     }
   }
 
   protected sendSnapshot(ws: WebSocket): void {
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+
     const snapshot: RoomSnapshot = {
       roomId: this.roomState.roomId,
+      hostUserId: this.roomState.hostUserId,
       channels: this.roomState.channels,
       patterns: this.roomState.patterns,
       songClips: this.roomState.songClips,
       transport: this.roomState.transport,
       shaderUniforms: this.roomState.shaderUniforms,
-      presence: this.roomState.presence,
+      presence: this.getPresenceList(),
       chatMessages: this.roomState.chatMessages,
     };
 
-    // TODO(realtime): include server-assigned local user metadata if needed on initial join
     this.sendToSocket(ws, {
       type: "ROOM_SNAPSHOT",
       seq: this.roomState.seq,
       senderId: "server",
+      localUserId: attachment?.userId,
       snapshot,
     });
   }
@@ -196,16 +834,48 @@ export class JamRoomDO extends DurableObject<Env> {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === exclude) continue;
-      socket.send(payload);
+      try {
+        socket.send(payload);
+      } catch {
+        // Ignore stale/closing sockets; webSocketClose will clean them up
+      }
     }
   }
 
   protected sendToSocket(ws: WebSocket, message: ServerMessage): void {
-    ws.send(JSON.stringify(message));
+    try {
+      ws.send(JSON.stringify(message));
+    } catch {
+      // Ignore stale/closing socket
+    }
   }
 
-  protected getPresenceList(): PresenceUser[] {
-    // TODO(realtime): reconstruct PresenceUser[] from active hibernatable WebSocket attachments
-    return this.roomState.presence;
+  protected getPresenceList(excludeWs?: WebSocket): PresenceUser[] {
+    const existingById = new Map(
+      this.roomState.presence.map((user) => [user.userId, user]),
+    );
+    const activeById = new Map<string, PresenceUser>();
+
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === excludeWs) continue;
+      const attachment = socket.deserializeAttachment() as SocketAttachment | null;
+      if (!attachment) continue;
+
+      const existing = existingById.get(attachment.userId);
+      activeById.set(attachment.userId, {
+        userId: attachment.userId,
+        displayName: attachment.displayName,
+        role: attachment.role,
+        color: attachment.color,
+        activePatternId: existing?.activePatternId ?? this.roomState.transport.activePatternId,
+        isInVoice: existing?.isInVoice ?? false,
+        isMuted: existing?.isMuted ?? false,
+        isSpeaking: existing?.isSpeaking ?? false,
+      });
+    }
+
+    const reconstructed = Array.from(activeById.values());
+    this.roomState.presence = reconstructed;
+    return reconstructed;
   }
 }

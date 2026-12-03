@@ -100,14 +100,14 @@ export function ChannelRack() {
                     />
                   </button>
 
-                  {/* Compact Per-Channel Reverb Send */}
+                  {/* Compact Per-Channel Reverb Send (scoped per pattern) */}
                   <label
-                    title={`Reverb send: ${Math.round((channel.reverbSend ?? 0) * 100)}%`}
+                    title={`Reverb send: ${Math.round((activePattern.reverbByChannel?.[channel.id] ?? 0) * 100)}%`}
                     className="flex flex-col gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 py-1"
                   >
                     <span className="flex items-center justify-between font-mono text-[9px] text-[var(--text-muted)]">
                       <span>REV</span>
-                      <span>{Math.round((channel.reverbSend ?? 0) * 100)}</span>
+                      <span>{Math.round((activePattern.reverbByChannel?.[channel.id] ?? 0) * 100)}</span>
                     </span>
                     <input
                       type="range"
@@ -115,7 +115,7 @@ export function ChannelRack() {
                       max={1}
                       step={0.05}
                       aria-label={`${channel.name} reverb send`}
-                      value={channel.reverbSend ?? 0}
+                      value={activePattern.reverbByChannel?.[channel.id] ?? 0}
                       onChange={(e) => setChannelReverbSend(channel.id, Number(e.target.value))}
                       className="daw-range h-1 w-full"
                     />

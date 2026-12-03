@@ -37,6 +37,7 @@ export interface EventLogEntry {
 
 export interface RoomSnapshot {
   roomId: string;
+  hostUserId?: string | null;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
   songClips: SongClip[];
@@ -50,18 +51,18 @@ export type ClientMessage =
   | { type: "ROOM_JOIN"; roomId: string; displayName: string }
   | { type: "SYNC_REQUEST"; lastSeq?: number }
   | {
-      type: "PATTERN_STEP_TOGGLE";
-      patternId: string;
-      channelId: string;
-      stepIndex: number;
-      active: boolean;
-      velocity?: number;
-    }
+    type: "PATTERN_STEP_TOGGLE";
+    patternId: string;
+    channelId: string;
+    stepIndex: number;
+    active: boolean;
+    velocity?: number;
+  }
   | { type: "PATTERN_UPSERT"; pattern: Pattern }
   | { type: "PATTERN_LENGTH_UPDATE"; patternId: string; lengthSteps: number }
   | { type: "NOTE_UPSERT"; patternId: string; channelId: string; note: PianoNote }
   | { type: "NOTE_DELETE"; patternId: string; channelId: string; noteId: string }
-  | { type: "CHANNEL_REVERB_UPDATE"; channelId: string; reverbSend: number }
+  | { type: "CHANNEL_REVERB_UPDATE"; patternId: string; channelId: string; reverbSend: number }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; clipId: string }
   | { type: "TRANSPORT_UPDATE"; patch: Partial<TransportState> }
@@ -69,86 +70,93 @@ export type ClientMessage =
   | { type: "PATTERN_LOCK_RELEASE"; patternId: string }
   | { type: "SHADER_UNIFORMS_UPDATE"; patch: Partial<ShaderUniforms> }
   | {
-      type: "PRESENCE_UPDATE";
-      patch: Partial<
-        Pick<PresenceUser, "displayName" | "activePatternId" | "isInVoice" | "isMuted" | "isSpeaking">
-      >;
-    }
+    type: "PRESENCE_UPDATE";
+    patch: Partial<
+      Pick<PresenceUser, "displayName" | "activePatternId" | "isInVoice" | "isMuted" | "isSpeaking">
+    >;
+  }
   | { type: "CHAT_SEND"; content: string }
   | { type: "VOICE_STATE_UPDATE"; isInVoice: boolean; isMuted: boolean }
   | { type: "WEBRTC_OFFER"; targetUserId: string; sdp: string }
   | { type: "WEBRTC_ANSWER"; targetUserId: string; sdp: string }
   | {
-      type: "WEBRTC_ICE_CANDIDATE";
-      targetUserId: string;
-      candidate: string;
-      sdpMid?: string | null;
-      sdpMLineIndex?: number | null;
-    };
+    type: "WEBRTC_ICE_CANDIDATE";
+    targetUserId: string;
+    candidate: string;
+    sdpMid?: string | null;
+    sdpMLineIndex?: number | null;
+  };
 
 export type ServerMessage =
-  | { type: "ROOM_SNAPSHOT"; seq: number; senderId: string; snapshot: RoomSnapshot }
   | {
-      type: "PATTERN_STEP_TOGGLE";
-      seq: number;
-      senderId: string;
-      patternId: string;
-      channelId: string;
-      stepIndex: number;
-      active: boolean;
-      velocity?: number;
-    }
+    type: "ROOM_SNAPSHOT";
+    seq: number;
+    senderId: string;
+    localUserId?: string;
+    snapshot: RoomSnapshot;
+  }
+  | {
+    type: "PATTERN_STEP_TOGGLE";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    channelId: string;
+    stepIndex: number;
+    active: boolean;
+    velocity?: number;
+  }
   | { type: "PATTERN_UPSERT"; seq: number; senderId: string; pattern: Pattern }
   | {
-      type: "PATTERN_LENGTH_UPDATE";
-      seq: number;
-      senderId: string;
-      patternId: string;
-      lengthSteps: number;
-    }
+    type: "PATTERN_LENGTH_UPDATE";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    lengthSteps: number;
+  }
   | {
-      type: "NOTE_UPSERT";
-      seq: number;
-      senderId: string;
-      patternId: string;
-      channelId: string;
-      note: PianoNote;
-    }
+    type: "NOTE_UPSERT";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    channelId: string;
+    note: PianoNote;
+  }
   | {
-      type: "NOTE_DELETE";
-      seq: number;
-      senderId: string;
-      patternId: string;
-      channelId: string;
-      noteId: string;
-    }
+    type: "NOTE_DELETE";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    channelId: string;
+    noteId: string;
+  }
   | {
-      type: "CHANNEL_REVERB_UPDATE";
-      seq: number;
-      senderId: string;
-      channelId: string;
-      reverbSend: number;
-    }
+    type: "CHANNEL_REVERB_UPDATE";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    channelId: string;
+    reverbSend: number;
+  }
   | { type: "SONG_CLIP_UPSERT"; seq: number; senderId: string; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; seq: number; senderId: string; clipId: string }
   | { type: "TRANSPORT_UPDATE"; seq: number; senderId: string; patch: Partial<TransportState> }
   | { type: "PATTERN_LOCK_CHANGED"; seq: number; senderId: string; patternId: string; lockedByUserId: string | null }
   | {
-      type: "SHADER_UNIFORMS_UPDATE";
-      seq: number;
-      senderId: string;
-      patch: Partial<ShaderUniforms>;
-    }
+    type: "SHADER_UNIFORMS_UPDATE";
+    seq: number;
+    senderId: string;
+    patch: Partial<ShaderUniforms>;
+  }
   | { type: "PRESENCE_UPDATE"; seq: number; senderId: string; users: PresenceUser[] }
   | { type: "CHAT_MESSAGE"; seq: number; senderId: string; message: ChatMessage }
   | { type: "EVENT_LOG_APPEND"; seq: number; senderId: string; entry: EventLogEntry }
   | { type: "WEBRTC_OFFER"; fromUserId: string; sdp: string }
   | { type: "WEBRTC_ANSWER"; fromUserId: string; sdp: string }
   | {
-      type: "WEBRTC_ICE_CANDIDATE";
-      fromUserId: string;
-      candidate: string;
-      sdpMid?: string | null;
-      sdpMLineIndex?: number | null;
-    }
+    type: "WEBRTC_ICE_CANDIDATE";
+    fromUserId: string;
+    candidate: string;
+    sdpMid?: string | null;
+    sdpMLineIndex?: number | null;
+  }
   | { type: "ERROR"; code: string; message: string };

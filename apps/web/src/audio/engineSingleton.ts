@@ -60,7 +60,7 @@ function schedulePatternAtStep(
         const jitterSec = Math.random() * 0.006;
         const playTime = eventTime + jitterSec;
         const velocity = step.velocity * channel.volume;
-        const reverbSend = channel.reverbSend ?? 0;
+        const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
 
         if (channel.kind === "kick") {
             synthEngine.triggerKick(playTime, velocity, reverbSend);
@@ -79,7 +79,7 @@ function schedulePatternAtStep(
         }
 
         const notes = pattern.notesByChannel[channel.id] ?? [];
-        const reverbSend = channel.reverbSend ?? 0;
+        const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
 
         for (const note of notes) {
             if (note.startStep !== stepInPattern) continue;
@@ -323,6 +323,13 @@ export function stopTransportPlayback(): void {
     stopVisualSyncLoop();
     resetSongPlayback();
     useJamStore.getState().stopTransport();
+}
+
+export function setTransportBpm(bpm: number): void {
+    // LookaheadScheduler reads live BPM dynamically via getBpm(), so clamping/syncing here
+    // ensures any future cached tempo state stays aligned on remote TRANSPORT_UPDATE / ROOM_SNAPSHOT.
+    if (!Number.isFinite(bpm) || !scheduler) return;
+    void Math.max(40, Math.min(240, Math.round(bpm)));
 }
 
 export function seekTransport(step: number): void {

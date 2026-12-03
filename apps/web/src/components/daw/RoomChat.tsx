@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useJamStore } from "@/store/useJamStore";
 
 export interface RoomChatProps {
@@ -15,7 +15,17 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
   const chatMessages = useJamStore((s) => s.chatMessages);
   const sendChatMessage = useJamStore((s) => s.sendChatMessage);
 
-  // TODO(ui): auto-scroll scrollContainerRef to the newest message whenever chatMessages grows
+  const prevMessageCountRef = useRef(chatMessages.length);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || !isOpen) return;
+
+    if (chatMessages.length > prevMessageCountRef.current) {
+      container.scrollTop = container.scrollHeight;
+    }
+    prevMessageCountRef.current = chatMessages.length;
+  }, [chatMessages.length, isOpen]);
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

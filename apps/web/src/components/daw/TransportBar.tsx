@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   pauseTransportPlayback,
+  setTransportBpm,
   stopTransportPlayback,
   toggleTransportPlayback,
 } from "@/audio/engineSingleton";
@@ -53,6 +54,10 @@ export function TransportBar({ roomId }: { roomId: string }) {
       window.cancelAnimationFrame(frameId);
     };
   }, []);
+
+  useEffect(() => {
+    setTransportBpm(bpm);
+  }, [bpm]);
 
   const handlePlayPause = () => {
     if (isPlaying) {

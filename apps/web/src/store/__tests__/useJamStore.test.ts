@@ -249,18 +249,28 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       expect(pat?.notesByChannel.piano?.some((n) => n.id === "note-bar-2")).toBe(false);
     });
 
-    it("setChannelReverbSend clamps values to [0, 1] and ignores NaN", () => {
+    it("setChannelReverbSend scopes reverb per pattern, clamps to [0, 1], and ignores NaN", () => {
       useJamStore.getState().setChannelReverbSend("piano", 0.75);
-      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0.75);
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(0.75);
 
       useJamStore.getState().setChannelReverbSend("piano", 2.5);
-      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(1);
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(1);
 
       useJamStore.getState().setChannelReverbSend("piano", -0.5);
-      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0);
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(0);
 
       useJamStore.getState().setChannelReverbSend("piano", Number.NaN);
-      expect(useJamStore.getState().channels.piano?.reverbSend).toBe(0);
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(0);
+
+      // Creating a new pattern starts with 0 reverb sends without mutating pat-1
+      useJamStore.getState().setChannelReverbSend("piano", 0.6);
+      useJamStore.getState().createPattern("Clean Pattern");
+      const createdId = useJamStore.getState().transport.activePatternId;
+      expect(createdId).not.toBe("pat-1");
+      if (createdId) {
+        expect(useJamStore.getState().patterns[createdId]?.reverbByChannel.piano).toBe(0);
+      }
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(0.6);
     });
   });
 });
