@@ -56,6 +56,7 @@ export function RoomSidebar() {
       presence: presence.map((u) => ({ userId: u.userId, displayName: u.displayName })),
     });
     setInVoice(true);
+    manager.unlockRemoteAudio();
     for (const user of presence) {
       const shouldInitiate = Boolean(user.userId && user.userId !== localUserId && localUserId < user.userId);
       console.log("[RoomSidebar] Evaluating peer for connectToPeer:", {
@@ -189,7 +190,12 @@ export function RoomSidebar() {
               onPointerUp={stopTalkingSafely}
               onPointerLeave={stopTalkingSafely}
               onPointerCancel={stopTalkingSafely}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              onContextMenu={(e) => e.preventDefault()}
+              style={{
+                WebkitTouchCallout: "none",
+                WebkitUserSelect: "none",
+              }}
+              className="w-full touch-none select-none rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isTalking ? "Transmitting..." : "Hold to Talk (PTT)"}
             </button>

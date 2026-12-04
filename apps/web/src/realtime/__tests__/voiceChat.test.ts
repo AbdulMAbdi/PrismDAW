@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientMessage } from "@prismdaw/shared";
-import { VoiceChatManager } from "../voiceChat";
+import { DEFAULT_ICE_SERVERS, VoiceChatManager } from "../voiceChat";
 
 class MockMediaStreamTrack {
   readonly kind = "audio";
@@ -37,12 +37,17 @@ class MockMediaStream {
 }
 
 class MockRTCPeerConnection {
+  readonly rtcConfig?: RTCConfiguration;
   signalingState: RTCSignalingState = "stable";
   connectionState: RTCPeerConnectionState = "new";
   iceConnectionState: RTCIceConnectionState = "new";
   iceGatheringState: RTCIceGatheringState = "new";
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
+
+  constructor(config?: RTCConfiguration) {
+    this.rtcConfig = config;
+  }
 
   onnegotiationneeded: (() => void) | null = null;
   onicecandidate: ((event: { candidate: RTCIceCandidateInit | null }) => void) | null = null;
@@ -113,6 +118,7 @@ describe("VoiceChatManager WebRTC Push-to-Talk (Phase 5)", () => {
   const originalWindow = globalThis.window;
   const originalRTCPeerConnection = globalThis.RTCPeerConnection;
   const originalRTCIceCandidate = globalThis.RTCIceCandidate;
+  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -136,6 +142,7 @@ describe("VoiceChatManager WebRTC Push-to-Talk (Phase 5)", () => {
     });
     globalThis.RTCPeerConnection = originalRTCPeerConnection;
     globalThis.RTCIceCandidate = originalRTCIceCandidate;
+    globalThis.fetch = originalFetch;
   });
 
   function mockGetUserMedia(stream: MockMediaStream): ReturnType<typeof vi.fn> {
@@ -359,5 +366,65 @@ describe("VoiceChatManager WebRTC Push-to-Talk (Phase 5)", () => {
     });
 
     manager.destroy();
+  });
+
+  it("fetches /api/turn-credentials once per session and passes dynamic iceServers to RTCPeerConnection", async () => {
+    const turnServers: RTCIceServer[] = [
+      {
+        urls: ["turn:turn.cloudflare.com:3478?transport=udp"],
+        username: "u-turn",
+        credential: "p-turn",
+      },
+    ];
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ iceServers: turnServers }),
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const manager = new VoiceChatManager({ sendSignal: vi.fn() });
+    await manager.connectToPeer("usr-peer-a");
+    await manager.connectToPeer("usr-peer-b");
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith("/api/turn-credentials", {
+      method: "POST",
+      cache: "no-store",
+    });
+
+    const pcA = manager.getPeerConnection("usr-peer-a") as unknown as MockRTCPeerConnection;
+    const pcB = manager.getPeerConnection("usr-peer-b") as unknown as MockRTCPeerConnection;
+    expect(pcA.rtcConfig?.iceServers).toEqual(turnServers);
+    expect(pcB.rtcConfig?.iceServers).toEqual(turnServers);
+
+    manager.destroy();
+  });
+
+  it("uses injected custom iceServers without fetching and falls back to DEFAULT_ICE_SERVERS on fetch failure", async () => {
+    const fetchSpy = vi.fn().mockRejectedValue(new Error("network offline"));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const customServers: RTCIceServer[] = [{ urls: "stun:custom.example.org:3478" }];
+    const customManager = new VoiceChatManager({
+      iceServers: customServers,
+      sendSignal: vi.fn(),
+    });
+    await customManager.connectToPeer("usr-custom");
+    const customPc = customManager.getPeerConnection(
+      "usr-custom",
+    ) as unknown as MockRTCPeerConnection;
+    expect(customPc.rtcConfig?.iceServers).toEqual(customServers);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    customManager.destroy();
+
+    const fallbackManager = new VoiceChatManager({ sendSignal: vi.fn() });
+    await fallbackManager.connectToPeer("usr-fallback");
+    const fallbackPc = fallbackManager.getPeerConnection(
+      "usr-fallback",
+    ) as unknown as MockRTCPeerConnection;
+    expect(fallbackPc.rtcConfig?.iceServers).toEqual(DEFAULT_ICE_SERVERS);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    fallbackManager.destroy();
   });
 });

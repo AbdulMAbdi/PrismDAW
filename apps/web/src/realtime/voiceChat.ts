@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ClientMessage, ServerMessage } from "@prismdaw/shared";
 import { getJamRoomSocket } from "@/realtime/jamRoomSocket";
 import { useJamStore } from "@/store/useJamStore";
@@ -18,7 +18,7 @@ export interface VoiceChatState {
   mutedPeerIds: string[];
 }
 
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
 ];
@@ -34,9 +34,12 @@ export class VoiceChatManager {
   private readonly remoteAudioElements = new Map<string, HTMLAudioElement>();
   private readonly mutedPeers = new Set<string>();
   private readonly iceServers: RTCIceServer[];
+  private readonly hasCustomIceServers: boolean;
   private readonly sendSignal: VoiceSignalSender;
   private readonly onStateChange?: (state: VoiceChatState) => void;
 
+  private resolvedIceServers: RTCIceServer[] | null = null;
+  private iceServersPromise: Promise<RTCIceServer[]> | null = null;
   private localStream: MediaStream | null = null;
   private meterCtx: AudioContext | null = null;
   private meterAnalyser: AnalyserNode | null = null;
@@ -47,7 +50,8 @@ export class VoiceChatManager {
   private isMuted = false;
 
   constructor(private readonly config: VoiceChatConfig = {}) {
-    this.iceServers = config.iceServers ?? DEFAULT_ICE_SERVERS;
+    this.hasCustomIceServers = Boolean(config.iceServers && config.iceServers.length > 0);
+    this.iceServers = this.hasCustomIceServers ? config.iceServers! : DEFAULT_ICE_SERVERS;
     this.sendSignal =
       config.sendSignal ??
       ((message: ClientMessage) => {
@@ -276,14 +280,64 @@ export class VoiceChatManager {
     }
   }
 
-  private getOrCreatePeerConnection(peerUserId: string): RTCPeerConnection {
+  async resolveIceServers(): Promise<RTCIceServer[]> {
+    if (this.hasCustomIceServers) {
+      return this.iceServers;
+    }
+    if (this.resolvedIceServers) {
+      return this.resolvedIceServers;
+    }
+    if (this.iceServersPromise) {
+      return this.iceServersPromise;
+    }
+    if (typeof fetch !== "function") {
+      return this.iceServers;
+    }
+
+    this.iceServersPromise = (async () => {
+      try {
+        const res = await fetch("/api/turn-credentials", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          console.warn(
+            "[VoiceChat] /api/turn-credentials returned non-OK status; using fallback STUN:",
+            res.status,
+          );
+          return this.iceServers;
+        }
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          this.resolvedIceServers = data.iceServers;
+          return data.iceServers;
+        }
+        return this.iceServers;
+      } catch (err) {
+        console.warn("[VoiceChat] Failed to fetch TURN credentials; using fallback STUN:", err);
+        return this.iceServers;
+      } finally {
+        this.iceServersPromise = null;
+      }
+    })();
+
+    return this.iceServersPromise;
+  }
+
+  private async getOrCreatePeerConnection(peerUserId: string): Promise<RTCPeerConnection> {
     const existing = this.peers.get(peerUserId);
     if (existing) {
       return existing;
     }
 
+    const iceServers = await this.resolveIceServers();
+    const existingAfterResolve = this.peers.get(peerUserId);
+    if (existingAfterResolve) {
+      return existingAfterResolve;
+    }
+
     console.log("[VoiceChat] Creating RTCPeerConnection for peer:", peerUserId);
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new RTCPeerConnection({ iceServers });
 
     if (this.localStream) {
       for (const track of this.localStream.getAudioTracks()) {
@@ -391,6 +445,7 @@ export class VoiceChatManager {
     if (!audioEl) {
       audioEl = document.createElement("audio");
       audioEl.autoplay = true;
+      audioEl.setAttribute("playsinline", "true");
       this.remoteAudioElements.set(peerUserId, audioEl);
     }
 
@@ -404,9 +459,33 @@ export class VoiceChatManager {
         });
       },
       (err) => {
-        console.warn("[VoiceChat] Remote audio play() rejected for peer:", { peerUserId, err });
+        console.warn("[VoiceChat] Remote audio play() rejected (mobile autoplay/gesture policy?):", {
+          peerUserId,
+          name: err instanceof Error ? err.name : undefined,
+          message: err instanceof Error ? err.message : String(err),
+          err,
+        });
       },
     );
+  }
+
+  unlockRemoteAudio(): void {
+    for (const [peerUserId, audioEl] of this.remoteAudioElements.entries()) {
+      if (!audioEl.paused) continue;
+      void audioEl.play().then(
+        () => {
+          console.log("[VoiceChat] Unlocked remote audio playback for peer:", { peerUserId });
+        },
+        (err) => {
+          console.warn("[VoiceChat] Remote audio unlock play() rejected:", {
+            peerUserId,
+            name: err instanceof Error ? err.name : undefined,
+            message: err instanceof Error ? err.message : String(err),
+            err,
+          });
+        },
+      );
+    }
   }
 
   private cleanupPeer(peerUserId: string): void {
@@ -456,7 +535,7 @@ export class VoiceChatManager {
   async connectToPeer(peerUserId: string): Promise<void> {
     if (!peerUserId) return;
     console.log("[VoiceChat] connectToPeer initiating connection with:", peerUserId);
-    const pc = this.getOrCreatePeerConnection(peerUserId);
+    const pc = await this.getOrCreatePeerConnection(peerUserId);
     await this.sendOfferToPeer(peerUserId, pc);
   }
 
@@ -464,6 +543,7 @@ export class VoiceChatManager {
     if (this.isTalking) return;
 
     console.log("[VoiceChat] startPushToTalk requested. isMuted:", this.isMuted);
+    this.unlockRemoteAudio();
     const stream = await this.ensureLocalStream();
     if (stream) {
       for (const track of stream.getAudioTracks()) {
@@ -520,7 +600,7 @@ export class VoiceChatManager {
     switch (message.type) {
       case "WEBRTC_OFFER": {
         console.log("[VoiceChat] Received WEBRTC_OFFER from:", message.fromUserId);
-        const pc = this.getOrCreatePeerConnection(message.fromUserId);
+        const pc = await this.getOrCreatePeerConnection(message.fromUserId);
         const polite = this.isPolitePeer(message.fromUserId);
         const offerCollision = this.makingOffer.has(message.fromUserId) || pc.signalingState !== "stable";
 
@@ -582,7 +662,7 @@ export class VoiceChatManager {
           sdpMid: message.sdpMid ?? undefined,
           sdpMLineIndex: message.sdpMLineIndex ?? undefined,
         };
-        const pc = this.getOrCreatePeerConnection(message.fromUserId);
+        const pc = await this.getOrCreatePeerConnection(message.fromUserId);
         if (!pc.remoteDescription) {
           const queue = this.pendingCandidates.get(message.fromUserId) ?? [];
           queue.push(candidateInit);
