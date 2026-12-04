@@ -116,6 +116,7 @@ function schedulePatternAtStep(
                 synthEngine.triggerSynthNote(
                     playTime,
                     freqHz,
+                    durationSec,
                     note.velocity * channel.volume,
                     reverbSend,
                 );

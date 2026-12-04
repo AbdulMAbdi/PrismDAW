@@ -1,0 +1,37 @@
+import { DEFAULT_CHANNEL_ORDER, type Channel } from "@prismdaw/shared";
+
+export function getChannelSortRank(channel: Channel): number {
+    if (typeof channel.order === "number" && Number.isFinite(channel.order)) {
+        return channel.order;
+    }
+    const canonicalIdx = DEFAULT_CHANNEL_ORDER.indexOf(
+        channel.id as (typeof DEFAULT_CHANNEL_ORDER)[number],
+    );
+    return canonicalIdx >= 0 ? canonicalIdx : Number.MAX_SAFE_INTEGER;
+}
+
+export function sortChannels(channels: Record<string, Channel> | Channel[]): Channel[] {
+    const list = Array.isArray(channels) ? channels : Object.values(channels);
+    return [...list].sort((a, b) => {
+        const rankDiff = getChannelSortRank(a) - getChannelSortRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        return a.name.localeCompare(b.name);
+    });
+}
+
+export function normalizeChannelsOrder(
+    channels: Record<string, Channel>,
+): Record<string, Channel> {
+    return Object.fromEntries(
+        Object.entries(channels).map(([key, channel]) => [
+            key,
+            {
+                ...channel,
+                order:
+                    typeof channel.order === "number" && Number.isFinite(channel.order)
+                        ? channel.order
+                        : getChannelSortRank(channel),
+            },
+        ]),
+    );
+}

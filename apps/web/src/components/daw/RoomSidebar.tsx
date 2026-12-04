@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PresenceBar } from "@/components/daw/PresenceBar";
 import { RoomChat } from "@/components/daw/RoomChat";
+import { getVoiceChatManager } from "@/realtime/voiceChat";
 import { useJamStore } from "@/store/useJamStore";
 
 export function RoomSidebar() {
@@ -11,8 +12,61 @@ export function RoomSidebar() {
   const [inVoice, setInVoice] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [pushToTalk, setPushToTalk] = useState(true);
+  const [isTalking, setIsTalking] = useState(false);
 
   const presence = useJamStore((s) => s.presence);
+  const localUserId = useJamStore((s) => s.localUserId);
+  const voiceManagerRef = useRef(getVoiceChatManager());
+
+  const stopTalkingSafely = () => {
+    console.log("[RoomSidebar] stopTalkingSafely", { isTalking, inVoice });
+    voiceManagerRef.current.stopPushToTalk();
+    setIsTalking(false);
+  };
+
+  const handleStartTalking = () => {
+    console.log("[RoomSidebar] handleStartTalking", { inVoice, isMuted, pushToTalk, localUserId });
+    if (!inVoice || isMuted) return;
+    setIsTalking(true);
+    void voiceManagerRef.current.startPushToTalk().catch((err) => {
+      console.error("[RoomSidebar] startPushToTalk failed:", err);
+      setIsTalking(false);
+    });
+  };
+
+  const handleToggleVoice = () => {
+    const manager = voiceManagerRef.current;
+    if (inVoice) {
+      console.log("[RoomSidebar] Leaving voice", { localUserId });
+      stopTalkingSafely();
+      manager.destroy();
+      setInVoice(false);
+      return;
+    }
+
+    console.log("[RoomSidebar] Joining voice", {
+      localUserId,
+      presence: presence.map((u) => ({ userId: u.userId, displayName: u.displayName })),
+    });
+    setInVoice(true);
+    for (const user of presence) {
+      const shouldInitiate = Boolean(user.userId && user.userId !== localUserId && localUserId < user.userId);
+      console.log("[RoomSidebar] Evaluating peer for connectToPeer:", {
+        localUserId,
+        peerUserId: user.userId,
+        shouldInitiate,
+      });
+      if (shouldInitiate) {
+        void manager.connectToPeer(user.userId);
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      voiceManagerRef.current.destroy();
+    };
+  }, []);
 
   if (isCollapsed) {
     return (
@@ -35,22 +89,20 @@ export function RoomSidebar() {
           <button
             type="button"
             onClick={() => setActiveTab("chat")}
-            className={`rounded px-2.5 py-1 font-semibold transition ${
-              activeTab === "chat"
-                ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
+            className={`rounded px-2.5 py-1 font-semibold transition ${activeTab === "chat"
+              ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
           >
             Chat
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("voice")}
-            className={`rounded px-2.5 py-1 font-semibold transition ${
-              activeTab === "voice"
-                ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
+            className={`rounded px-2.5 py-1 font-semibold transition ${activeTab === "voice"
+              ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
           >
             Voice ({presence.length})
           </button>
@@ -80,14 +132,14 @@ export function RoomSidebar() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setInVoice((prev) => !prev)}
+                onClick={handleToggleVoice}
                 style={
                   inVoice
                     ? { backgroundColor: "var(--accent-stop)", color: "#ffffff" }
                     : {
-                        backgroundColor: "var(--accent-play)",
-                        color: "var(--accent-play-contrast)",
-                      }
+                      backgroundColor: "var(--accent-play)",
+                      color: "var(--accent-play-contrast)",
+                    }
                 }
                 className="rounded-md px-3 py-1.5 font-semibold transition hover:opacity-90"
               >
@@ -96,7 +148,12 @@ export function RoomSidebar() {
 
               <button
                 type="button"
-                onClick={() => setIsMuted((prev) => !prev)}
+                onClick={() => {
+                  const nextMuted = !isMuted;
+                  console.log("[RoomSidebar] Toggling mute:", { nextMuted });
+                  setIsMuted(nextMuted);
+                  if (nextMuted) stopTalkingSafely();
+                }}
                 className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)]"
               >
                 {isMuted ? "Unmute" : "Mute"}
@@ -107,7 +164,12 @@ export function RoomSidebar() {
               <input
                 type="checkbox"
                 checked={pushToTalk}
-                onChange={(e) => setPushToTalk(e.target.checked)}
+                onChange={(e) => {
+                  const nextPtt = e.target.checked;
+                  console.log("[RoomSidebar] Toggling PTT mode:", { nextPtt });
+                  setPushToTalk(nextPtt);
+                  if (nextPtt) stopTalkingSafely();
+                }}
                 style={{ accentColor: "var(--accent-primary)" }}
               />
               <span>Push-to-Talk mode</span>
@@ -115,18 +177,14 @@ export function RoomSidebar() {
 
             <button
               type="button"
-              onPointerDown={() => {
-                // TODO(ui): wire VoiceChatManager.startPushToTalk()
-              }}
-              onPointerUp={() => {
-                // TODO(ui): wire VoiceChatManager.stopPushToTalk()
-              }}
-              onPointerLeave={() => {
-                // TODO(ui): wire VoiceChatManager.stopPushToTalk() on pointer leave
-              }}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+              disabled={!inVoice || isMuted || !pushToTalk}
+              onPointerDown={handleStartTalking}
+              onPointerUp={stopTalkingSafely}
+              onPointerLeave={stopTalkingSafely}
+              onPointerCancel={stopTalkingSafely}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Hold to Talk (PTT)
+              {isTalking ? "Transmitting..." : "Hold to Talk (PTT)"}
             </button>
           </div>
 

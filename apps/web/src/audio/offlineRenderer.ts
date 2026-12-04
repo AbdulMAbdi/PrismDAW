@@ -1,14 +1,209 @@
-import type { RoomSnapshot, WavExportOptions } from "@prismdaw/shared";
+import type {
+  Channel,
+  Pattern,
+  PianoNote,
+  RoomSnapshot,
+  WavExportOptions,
+} from "@prismdaw/shared";
+import { SynthEngine, midiToFrequency } from "./synthEngine";
 import { encodePcmToWav } from "./wavEncoder";
+
+const DEFAULT_TAIL_SECONDS = 2.5;
+const PERCUSSION_CHANNELS = new Set(["kick", "snare", "hihat"]);
+const MELODIC_CHANNELS = new Set(["synth", "piano", "guitar"]);
+
+function secondsPerSixteenth(bpm: number): number {
+  const safeBpm = Number.isFinite(bpm) ? Math.max(40, Math.min(240, bpm)) : 120;
+  return 60 / safeBpm / 4;
+}
+
+function getAudibleChannelIds(channels: Record<string, Channel>): Set<string> {
+  const channelList = Object.values(channels);
+  const hasSolo = channelList.some((ch) => ch.solo);
+  const audible = new Set<string>();
+
+  for (const ch of channelList) {
+    if (hasSolo ? ch.solo : !ch.muted) {
+      audible.add(ch.id);
+    }
+  }
+  return audible;
+}
+
+function schedulePercussion(
+  engine: SynthEngine,
+  channel: Channel,
+  timeSec: number,
+  velocity: number,
+  reverbSend: number,
+): void {
+  const gain = Math.max(0, Math.min(1, velocity * (channel.volume ?? 1)));
+  if (gain <= 0) return;
+
+  switch (channel.id) {
+    case "kick":
+      engine.triggerKick(timeSec, gain, reverbSend);
+      break;
+    case "snare":
+      engine.triggerSnare(timeSec, gain, reverbSend);
+      break;
+    case "hihat":
+      engine.triggerHiHat(timeSec, gain, reverbSend);
+      break;
+    default:
+      break;
+  }
+}
+
+function scheduleMelodicNote(
+  engine: SynthEngine,
+  channel: Channel,
+  note: PianoNote,
+  timeSec: number,
+  stepDurationSec: number,
+  reverbSend: number,
+): void {
+  const gain = Math.max(0, Math.min(1, note.velocity * (channel.volume ?? 1)));
+  if (gain <= 0) return;
+
+  const baseDuration = Math.max(1, note.durationSteps) * stepDurationSec;
+  const freqHz = midiToFrequency(note.midi);
+
+  switch (channel.id) {
+    case "synth":
+      engine.triggerSynthNote(timeSec, freqHz, baseDuration, gain, reverbSend);
+      break;
+    case "piano":
+      engine.triggerPiano(timeSec, freqHz, baseDuration * 1.15, gain, reverbSend);
+      break;
+    case "guitar":
+      engine.triggerGuitar(timeSec, freqHz, baseDuration * 1.35, gain, reverbSend);
+      break;
+    default:
+      break;
+  }
+}
+
+function schedulePatternStep(
+  engine: SynthEngine,
+  snapshot: RoomSnapshot,
+  pattern: Pattern,
+  localStep: number,
+  timeSec: number,
+  stepDurationSec: number,
+  audibleChannels: Set<string>,
+): void {
+  for (const [channelId, channel] of Object.entries(snapshot.channels)) {
+    if (!audibleChannels.has(channelId)) continue;
+
+    const reverbSend = pattern.reverbByChannel?.[channelId] ?? 0;
+
+    if (PERCUSSION_CHANNELS.has(channelId)) {
+      const step = pattern.stepsByChannel[channelId]?.[localStep];
+      if (step?.active) {
+        schedulePercussion(engine, channel, timeSec, step.velocity, reverbSend);
+      }
+      continue;
+    }
+
+    if (MELODIC_CHANNELS.has(channelId)) {
+      const notes = pattern.notesByChannel[channelId] ?? [];
+      for (const note of notes) {
+        if (note.startStep === localStep) {
+          scheduleMelodicNote(engine, channel, note, timeSec, stepDurationSec, reverbSend);
+        }
+      }
+    }
+  }
+}
 
 export async function renderProjectToWav(
   snapshot: RoomSnapshot,
   options: WavExportOptions,
 ): Promise<Blob> {
-  // TODO(audio): compute total duration from snapshot + options.scope ("pattern" | "song") + tail reverb decay
-  // TODO(audio): create OfflineAudioContext(2, totalFrames, options.sampleRate) and instantiate new SynthEngine(offlineCtx)
-  // TODO(audio): schedule all percussion steps and melodic PianoNote events onto offlineCtx, call startRendering(), extract channel Float32Arrays, and encode via encodePcmToWav(...)
-  void snapshot;
-  const wavBytes = encodePcmToWav([], options.sampleRate, options.bitDepth);
+  if (typeof OfflineAudioContext === "undefined") {
+    throw new Error("OfflineAudioContext is not available in this environment.");
+  }
+
+  const sampleRate = Math.round(options.sampleRate);
+  const stepDurationSec = secondsPerSixteenth(snapshot.transport.bpm);
+  const audibleChannels = getAudibleChannelIds(snapshot.channels);
+
+  // 1. Determine total steps based on export scope
+  let totalSteps = 16;
+  let activePattern: Pattern | undefined;
+
+  if (options.scope === "pattern") {
+    const targetPatternId = snapshot.transport.activePatternId;
+    activePattern =
+      (targetPatternId ? snapshot.patterns[targetPatternId] : undefined) ??
+      Object.values(snapshot.patterns)[0];
+    totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);
+  } else {
+    const maxEndBar = snapshot.songClips.reduce(
+      (max, clip) => Math.max(max, clip.startBar + clip.lengthBars),
+      0,
+    );
+    totalSteps = Math.max(1, maxEndBar) * 16;
+  }
+
+  // 2. Allocate OfflineAudioContext with reverb/release tail
+  const totalDurationSec = totalSteps * stepDurationSec + DEFAULT_TAIL_SECONDS;
+  const totalFrames = Math.ceil(totalDurationSec * sampleRate);
+  const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
+  const engine = new SynthEngine(offlineCtx);
+
+  // 3. Schedule all events onto the offline audio clock
+  if (options.scope === "pattern") {
+    if (activePattern) {
+      for (let step = 0; step < totalSteps; step += 1) {
+        schedulePatternStep(
+          engine,
+          snapshot,
+          activePattern,
+          step,
+          step * stepDurationSec,
+          stepDurationSec,
+          audibleChannels,
+        );
+      }
+    }
+  } else {
+    for (let step = 0; step < totalSteps; step += 1) {
+      const currentBar = Math.floor(step / 16);
+      const timeSec = step * stepDurationSec;
+
+      for (const clip of snapshot.songClips) {
+        if (currentBar < clip.startBar || currentBar >= clip.startBar + clip.lengthBars) {
+          continue;
+        }
+        const pattern = snapshot.patterns[clip.patternId];
+        if (!pattern) continue;
+
+        const patternLen = Math.max(16, pattern.lengthSteps || 16);
+        const offsetSteps = step - clip.startBar * 16;
+        const localStep = ((offsetSteps % patternLen) + patternLen) % patternLen;
+
+        schedulePatternStep(
+          engine,
+          snapshot,
+          pattern,
+          localStep,
+          timeSec,
+          stepDurationSec,
+          audibleChannels,
+        );
+      }
+    }
+  }
+
+  // 4. Render faster-than-real-time and encode to PCM WAV
+  const renderedBuffer = await offlineCtx.startRendering();
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < renderedBuffer.numberOfChannels; ch += 1) {
+    channels.push(renderedBuffer.getChannelData(ch));
+  }
+
+  const wavBytes = encodePcmToWav(channels, sampleRate, options.bitDepth);
   return new Blob([wavBytes.slice().buffer], { type: "audio/wav" });
 }

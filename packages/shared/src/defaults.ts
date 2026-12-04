@@ -20,6 +20,14 @@ export function createDefaultReverbByChannel(): Record<string, number> {
         guitar: 0,
     };
 }
+export const DEFAULT_CHANNEL_ORDER = [
+    "kick",
+    "snare",
+    "hihat",
+    "synth",
+    "piano",
+    "guitar",
+] as const;
 
 export function createDefaultChannels(): Record<string, Channel> {
     return {
@@ -33,6 +41,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0,
             muted: false,
             solo: false,
+            order: 0,
         },
         snare: {
             id: "snare",
@@ -44,6 +53,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0.1,
             muted: false,
             solo: false,
+            order: 1,
         },
         hihat: {
             id: "hihat",
@@ -55,6 +65,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0.05,
             muted: false,
             solo: false,
+            order: 2,
         },
         synth: {
             id: "synth",
@@ -66,6 +77,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0.2,
             muted: false,
             solo: false,
+            order: 3,
             synthParams: {
                 waveform: "sawtooth",
                 attack: 0.01,
@@ -88,6 +100,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0.25,
             muted: false,
             solo: false,
+            order: 4,
         },
         guitar: {
             id: "guitar",
@@ -99,6 +112,7 @@ export function createDefaultChannels(): Record<string, Channel> {
             reverbSend: 0.2,
             muted: false,
             solo: false,
+            order: 5,
         },
     };
 }

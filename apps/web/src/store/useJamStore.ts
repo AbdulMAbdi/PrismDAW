@@ -604,6 +604,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         message.type !== "ROOM_SNAPSHOT" &&
         message.type !== "CHAT_MESSAGE" &&
         message.type !== "PRESENCE_UPDATE" &&
+        message.type !== "VOICE_STATE_UPDATE" &&
         "senderId" in message &&
         message.senderId === state.localUserId;
 
@@ -858,9 +859,23 @@ export const useJamStore = create<JamStoreState>((set) => ({
           };
         }
 
-        case "VOICE_STATE_UPDATE":
-          // TODO(realtime): update presence entry isInVoice/isMuted/isSpeaking on VOICE_STATE_UPDATE
-          return { lastAppliedSeq: message.seq };
+        case "VOICE_STATE_UPDATE": {
+          const nextSpeaking =
+            message.isInVoice && !message.isMuted ? message.isSpeaking : false;
+          return {
+            lastAppliedSeq: message.seq,
+            presence: state.presence.map((user) =>
+              user.userId === message.userId
+                ? {
+                  ...user,
+                  isInVoice: message.isInVoice,
+                  isMuted: message.isMuted,
+                  isSpeaking: nextSpeaking,
+                }
+                : user,
+            ),
+          };
+        }
 
         case "EVENT_LOG_APPEND":
         case "WEBRTC_OFFER":

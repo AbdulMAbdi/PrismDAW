@@ -1,5 +1,5 @@
 "use client";
-
+import { getChannelSortRank } from "@/lib/channelOrder";
 import type { Channel } from "@prismdaw/shared";
 import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
@@ -52,6 +52,12 @@ export function ChannelRack() {
   const sequencerTrackWidthPx = totalSteps * 28 + (totalSteps - 1) * 4 + beatDividerCount * 15;
   const beatCount = Math.floor(totalSteps / 4);
 
+  const orderedChannels = Object.values(channels).sort((a, b) => {
+    const rankDiff = getChannelSortRank(a) - getChannelSortRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return a.name.localeCompare(b.name);
+  });
+
   return (
     <section className="daw-panel min-w-0 rounded-xl p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -65,7 +71,7 @@ export function ChannelRack() {
 
       <div className="daw-scroll w-full overflow-x-auto pb-1">
         <div className="w-max min-w-full space-y-2">
-          {Object.values(channels).map((channel) => {
+          {Object.values(orderedChannels).map((channel) => {
             const steps = activePattern.stepsByChannel[channel.id] ?? [];
             const notes = activePattern.notesByChannel[channel.id] ?? [];
             const isMelodic =

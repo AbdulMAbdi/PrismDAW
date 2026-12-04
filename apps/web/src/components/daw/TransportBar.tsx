@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   pauseTransportPlayback,
   setTransportBpm,
   stopTransportPlayback,
   toggleTransportPlayback,
 } from "@/audio/engineSingleton";
+import { renderProjectToWav } from "@/audio/offlineRenderer";
+import { secondsPerSixteenth } from "@/audio/scheduler";
+import { normalizeChannelsOrder } from "@/lib/channelOrder";
 import {
   applyTheme,
   DEFAULT_THEME,
@@ -15,7 +18,13 @@ import {
   type ThemeId,
 } from "@/lib/theme";
 import { useJamStore } from "@/store/useJamStore";
-import { secondsPerSixteenth } from "@/audio/scheduler";
+import type {
+  RoomSnapshot,
+  SavedProjectRecord,
+  SavedProjectSummary,
+  WavBitDepth,
+  WavExportOptions,
+} from "@prismdaw/shared";
 
 export function formatStepTime(steps: number, bpm: number): string {
   const safeSteps = Number.isFinite(steps) ? Math.max(0, steps) : 0;
@@ -23,6 +32,10 @@ export function formatStepTime(steps: number, bpm: number): string {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function sanitizeFilenameSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "room";
 }
 
 export function TransportBar({ roomId }: { roomId: string }) {
@@ -44,6 +57,25 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
 
+  // Save / Load modal state
+  const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [projects, setProjects] = useState<SavedProjectSummary[]>([]);
+  const [isLoadingProjects, setIsLoadingProjects] = useState(false);
+  const [isSavingProject, setIsSavingProject] = useState(false);
+  const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // WAV Export modal state
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportScope, setExportScope] = useState<WavExportOptions["scope"]>("pattern");
+  const [exportSampleRate, setExportSampleRate] = useState<WavExportOptions["sampleRate"]>(44100);
+  const [exportBitDepth, setExportBitDepth] = useState<WavBitDepth>(16);
+  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     const stored = getStoredTheme();
     applyTheme(stored);
@@ -58,6 +90,47 @@ export function TransportBar({ roomId }: { roomId: string }) {
   useEffect(() => {
     setTransportBpm(bpm);
   }, [bpm]);
+
+  const buildCurrentSnapshot = useCallback((): RoomSnapshot => {
+    const storeState = useJamStore.getState();
+    return {
+      roomId,
+      channels: storeState.channels,
+      patterns: storeState.patterns,
+      songClips: storeState.songClips,
+      transport: {
+        ...storeState.transport,
+        isPlaying: false,
+        currentStep: 0,
+        songBar: 0,
+      },
+      shaderUniforms: storeState.shaderUniforms,
+      presence: storeState.presence,
+      chatMessages: storeState.chatMessages,
+    };
+  }, [roomId]);
+
+  const fetchProjects = useCallback(async () => {
+    setIsLoadingProjects(true);
+    setErrorMessage(null);
+    try {
+      const query = new URLSearchParams({ roomId });
+      const res = await fetch(`/api/projects?${query.toString()}`, { cache: "no-store" });
+      const data = (await res.json()) as {
+        projects?: SavedProjectSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Failed to load saved projects.");
+      }
+      setProjects(Array.isArray(data.projects) ? data.projects : []);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to load saved projects.");
+    } finally {
+      setIsLoadingProjects(false);
+    }
+  }, [roomId]);
+
 
   const handlePlayPause = () => {
     if (isPlaying) {
@@ -90,11 +163,180 @@ export function TransportBar({ roomId }: { roomId: string }) {
   };
 
   const handleSaveLoadClick = () => {
-    // TODO(ui): open Save/Load Project modal wired to /api/projects
+    setStatusMessage(null);
+    setErrorMessage(null);
+    setIsProjectModalOpen(true);
+    void fetchProjects();
+  };
+
+  const handleSaveProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = projectName.trim();
+    if (!trimmedName) {
+      setErrorMessage("Enter a project name before saving.");
+      return;
+    }
+
+    setIsSavingProject(true);
+    setStatusMessage(null);
+    setErrorMessage(null);
+
+    try {
+      const snapshot = buildCurrentSnapshot();
+
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomId,
+          name: trimmedName,
+          snapshot,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        project?: SavedProjectRecord;
+        error?: string;
+      };
+
+      if (!res.ok || !data.project) {
+        throw new Error(data.error ?? "Failed to save project.");
+      }
+
+      const createdSummary: SavedProjectSummary = {
+        id: data.project.id,
+        roomId: data.project.roomId,
+        name: data.project.name,
+        createdAt: data.project.createdAt,
+        updatedAt: data.project.updatedAt,
+      };
+
+      setProjects((prev) => [createdSummary, ...prev.filter((p) => p.id !== createdSummary.id)]);
+      setProjectName("");
+      setStatusMessage(`Saved "${data.project.name}" to database.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to save project.");
+    } finally {
+      setIsSavingProject(false);
+    }
+  };
+
+  const handleLoadProject = async (projectId: string) => {
+    setBusyProjectId(projectId);
+    setStatusMessage(null);
+    setErrorMessage(null);
+
+    try {
+      stopTransportPlayback();
+      const res = await fetch(`/api/projects/${projectId}`, { cache: "no-store" });
+      const data = (await res.json()) as {
+        project?: SavedProjectRecord | null;
+        error?: string;
+      };
+
+      if (!res.ok || !data.project?.snapshot) {
+        throw new Error(data.error ?? "Failed to load project.");
+      }
+
+      const snap = data.project.snapshot;
+      const normalizedChannels = normalizeChannelsOrder(snap.channels);
+      const firstPatternKey = Object.keys(snap.patterns)[0] ?? null;
+      const nextActivePatternId =
+        snap.transport.activePatternId && snap.patterns[snap.transport.activePatternId]
+          ? snap.transport.activePatternId
+          : firstPatternKey;
+
+      useJamStore.setState((state) => ({
+        channels: normalizedChannels,
+        patterns: snap.patterns,
+        songClips: snap.songClips,
+        transport: {
+          ...state.transport,
+          ...snap.transport,
+          isPlaying: false,
+          currentStep: 0,
+          songBar: 0,
+          activePatternId: nextActivePatternId,
+        },
+        shaderUniforms: snap.shaderUniforms,
+        chatMessages: snap.chatMessages ?? state.chatMessages,
+        lastAppliedSeq: state.lastAppliedSeq + 1,
+      }));
+
+      setStatusMessage(`Loaded "${data.project.name}".`);
+      setIsProjectModalOpen(false);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to load project.");
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const handleDeleteProject = async (projectId: string, name: string) => {
+    setBusyProjectId(projectId);
+    setStatusMessage(null);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
+      const data = (await res.json()) as { deleted?: boolean; error?: string };
+
+      if (!res.ok || !data.deleted) {
+        throw new Error(data.error ?? "Failed to delete project.");
+      }
+
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      setStatusMessage(`Deleted "${name}".`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to delete project.");
+    } finally {
+      setBusyProjectId(null);
+    }
   };
 
   const handleExportWavClick = () => {
-    // TODO(ui): trigger offline WAV render via renderProjectToWav and download .wav file
+    setExportScope(playbackMode === "song" ? "song" : "pattern");
+    setExportError(null);
+    setExportSuccess(null);
+    setIsExportModalOpen(true);
+  };
+
+  const handleConfirmExportWav = async () => {
+    if (isExportingWav) return;
+    setIsExportingWav(true);
+    setExportError(null);
+    setExportSuccess(null);
+
+    try {
+      const snapshot = buildCurrentSnapshot();
+      const options: WavExportOptions = {
+        scope: exportScope,
+        sampleRate: exportSampleRate,
+        bitDepth: exportBitDepth,
+      };
+
+      const wavBlob = await renderProjectToWav(snapshot, options);
+      const safeRoom = sanitizeFilenameSegment(roomId);
+      const filename = `prismdaw-${safeRoom}-${exportScope}-${Math.round(bpm)}bpm-${exportBitDepth}bit.wav`;
+
+      const downloadUrl = URL.createObjectURL(wavBlob);
+      const anchor = document.createElement("a");
+      anchor.href = downloadUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      window.setTimeout(() => {
+        URL.revokeObjectURL(downloadUrl);
+      }, 1_000);
+
+      setExportSuccess(`Exported ${filename} (${(wavBlob.size / (1024 * 1024)).toFixed(2)} MB).`);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Failed to export .wav file.");
+    } finally {
+      setIsExportingWav(false);
+    }
   };
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
@@ -118,268 +360,514 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const totalTimeLabel = formatStepTime(totalSteps, bpm);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-[var(--text-primary)]">
-        {/* Brand + Room Badge + Transport Controls */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 pr-1">
-            <span
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-black shadow-sm"
-              style={{
-                background:
-                  "linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))",
-                color: "var(--accent-primary-contrast)",
-              }}
-            >
-              P
-            </span>
-            <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
-              PrismDAW
-            </span>
-            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-              {roomId}
-            </span>
-          </div>
-
-          {/* Hardware Transport Cluster: Play/Pause, Stop, Loop */}
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
-            <button
-              type="button"
-              onClick={handlePlayPause}
-              aria-label={isPlaying ? "Pause playback" : "Start playback"}
-              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-              style={
-                isPlaying
-                  ? {
-                    backgroundColor: "var(--accent-play)",
-                    color: "var(--accent-play-contrast)",
-                    boxShadow: "0 0 14px var(--accent-glow)",
-                  }
-                  : undefined
-              }
-              className={`relative flex h-8 w-9 items-center justify-center rounded-md transition ${isPlaying
-                ? "font-semibold"
-                : "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
-                }`}
-            >
-              {isPlaying ? (
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-4 w-4 fill-current"
-                  aria-hidden="true"
-                >
-                  <rect x="6" y="5" width="4" height="14" rx="1" />
-                  <rect x="14" y="5" width="4" height="14" rx="1" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-4 w-4 translate-x-0.5 fill-current"
-                  aria-hidden="true"
-                >
-                  <path d="M6 4.75a1 1 0 0 1 1.52-.85l11.5 7.25a1 1 0 0 1 0 1.7l-11.5 7.25A1 1 0 0 1 6 19.25V4.75Z" />
-                </svg>
-              )}
-              {isPlaying ? (
-                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 animate-ping rounded-full bg-[var(--accent-primary)] opacity-75" />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleStop}
-              aria-label="Stop playback and reset playhead"
-              title="Stop & Reset to Bar 1"
-              className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--accent-stop)]"
-            >
-              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true">
-                <rect x="6" y="6" width="12" height="12" rx="1.5" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleLoop}
-              aria-pressed={loopEnabled}
-              aria-label={loopEnabled ? "Disable loop" : "Enable loop"}
-              title={loopEnabled ? "Loop: On" : "Loop: Off"}
-              style={
-                loopEnabled
-                  ? {
-                    backgroundColor: "var(--accent-primary)",
-                    color: "var(--accent-primary-contrast)",
-                    boxShadow: "0 0 10px var(--accent-glow)",
-                  }
-                  : undefined
-              }
-              className={`flex h-8 w-8 items-center justify-center rounded-md transition ${loopEnabled
-                ? "font-semibold"
-                : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
-                }`}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                className="h-4 w-4 fill-none stroke-current"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+    <>
+      <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-[var(--text-primary)]">
+          {/* Brand + Room Badge + Transport Controls */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 pr-1">
+              <span
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-black shadow-sm"
+                style={{
+                  background:
+                    "linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))",
+                  color: "var(--accent-primary-contrast)",
+                }}
               >
-                <path d="m17 2 4 4-4 4" />
-                <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-                <path d="m7 22-4-4 4-4" />
-                <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-              </svg>
-            </button>
-          </div>
+                P
+              </span>
+              <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+                PrismDAW
+              </span>
+              <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                {roomId}
+              </span>
+            </div>
 
-          {/* Validated Numeric BPM Control (40-240) */}
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1">
-            <label
-              htmlFor="bpm-input"
-              className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase"
-            >
-              BPM
-            </label>
-            <button
-              type="button"
-              onClick={() => handleStepBpm(-1)}
-              aria-label="Decrease BPM"
-              title="Decrease BPM"
-              className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
-            >
-              -
-            </button>
-            <input
-              id="bpm-input"
-              type="number"
-              inputMode="numeric"
-              min={40}
-              max={240}
-              value={isEditingBpm ? bpmDraft : String(bpm)}
-              onFocus={() => {
-                setBpmDraft(String(bpm));
-                setIsEditingBpm(true);
-              }}
-              onChange={(e) => setBpmDraft(e.target.value)}
-              onBlur={commitBpmDraft}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  commitBpmDraft();
-                  e.currentTarget.blur();
-                } else if (e.key === "Escape") {
-                  setIsEditingBpm(false);
-                  e.currentTarget.blur();
-                }
-              }}
-              className="w-12 bg-transparent text-center font-mono text-sm font-semibold text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            />
-            <button
-              type="button"
-              onClick={() => handleStepBpm(1)}
-              aria-label="Increase BPM"
-              title="Increase BPM"
-              className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
-            >
-              +
-            </button>
-          </div>
-        </div>
-
-        {/* Pattern vs. Song Mode Switcher */}
-        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
-          {(["pattern", "song"] as const).map((item) => {
-            const isActive = playbackMode === item;
-            return (
+            {/* Hardware Transport Cluster: Play/Pause, Stop, Loop */}
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
               <button
-                key={item}
                 type="button"
-                onClick={() => setPlaybackMode(item)}
+                onClick={handlePlayPause}
+                aria-label={isPlaying ? "Pause playback" : "Start playback"}
+                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
                 style={
-                  isActive
+                  isPlaying
                     ? {
-                      backgroundColor: "var(--accent-secondary)",
-                      color: "var(--accent-secondary-contrast)",
+                      backgroundColor: "var(--accent-play)",
+                      color: "var(--accent-play-contrast)",
+                      boxShadow: "0 0 14px var(--accent-glow)",
                     }
                     : undefined
                 }
-                className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${isActive
-                  ? "shadow-sm"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                className={`relative flex h-8 w-9 items-center justify-center rounded-md transition ${isPlaying
+                  ? "font-semibold"
+                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
                   }`}
               >
-                {item}
+                {isPlaying ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-4 w-4 fill-current"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-4 w-4 translate-x-0.5 fill-current"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 4.75a1 1 0 0 1 1.52-.85l11.5 7.25a1 1 0 0 1 0 1.7l-11.5 7.25A1 1 0 0 1 6 19.25V4.75Z" />
+                  </svg>
+                )}
+                {isPlaying ? (
+                  <span className="absolute -top-0.5 -right-0.5 h-2 w-2 animate-ping rounded-full bg-[var(--accent-primary)] opacity-75" />
+                ) : null}
               </button>
-            );
-          })}
-        </div>
 
-        {/* Step / Bar Readout + Theme Switcher */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 font-mono text-xs text-[var(--text-muted)]">
-            {playbackMode === "song" ? (
-              <>
-                <span>BAR</span>
-                <span className="font-semibold text-[var(--accent-primary)]">
-                  {String(songBar + 1).padStart(2, "0")}
-                </span>
-                <span className="text-[var(--border-strong)]">|</span>
-              </>
-            ) : null}
-            <span>STEP</span>
-            <span className="font-semibold text-[var(--text-primary)]">
-              {String(displayStep).padStart(2, "0")}
-            </span>
-            <span>/ {displayStepTotal}</span>
-            <span className="text-[var(--border-strong)]">|</span>
-            <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
-            <span>/ {totalTimeLabel}</span>
+              <button
+                type="button"
+                onClick={handleStop}
+                aria-label="Stop playback and reset playhead"
+                title="Stop & Reset to Bar 1"
+                className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--accent-stop)]"
+              >
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="1.5" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleLoop}
+                aria-pressed={loopEnabled}
+                aria-label={loopEnabled ? "Disable loop" : "Enable loop"}
+                title={loopEnabled ? "Loop: On" : "Loop: Off"}
+                style={
+                  loopEnabled
+                    ? {
+                      backgroundColor: "var(--accent-primary)",
+                      color: "var(--accent-primary-contrast)",
+                      boxShadow: "0 0 10px var(--accent-glow)",
+                    }
+                    : undefined
+                }
+                className={`flex h-8 w-8 items-center justify-center rounded-md transition ${loopEnabled
+                  ? "font-semibold"
+                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-4 w-4 fill-none stroke-current"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m17 2 4 4-4 4" />
+                  <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+                  <path d="m7 22-4-4 4-4" />
+                  <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Validated Numeric BPM Control (40-240) */}
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1">
+              <label
+                htmlFor="bpm-input"
+                className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase"
+              >
+                BPM
+              </label>
+              <button
+                type="button"
+                onClick={() => handleStepBpm(-1)}
+                aria-label="Decrease BPM"
+                title="Decrease BPM"
+                className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+              >
+                -
+              </button>
+              <input
+                id="bpm-input"
+                type="number"
+                inputMode="numeric"
+                min={40}
+                max={240}
+                value={isEditingBpm ? bpmDraft : String(bpm)}
+                onFocus={() => {
+                  setBpmDraft(String(bpm));
+                  setIsEditingBpm(true);
+                }}
+                onChange={(e) => setBpmDraft(e.target.value)}
+                onBlur={commitBpmDraft}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    commitBpmDraft();
+                    e.currentTarget.blur();
+                  } else if (e.key === "Escape") {
+                    setIsEditingBpm(false);
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-12 bg-transparent text-center font-mono text-sm font-semibold text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleStepBpm(1)}
+                aria-label="Increase BPM"
+                title="Increase BPM"
+                className="flex h-6 w-5 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-xs font-bold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+              >
+                +
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSaveLoadClick}
-            title="Save or load project snapshot (Phase 5)"
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            Save / Load
-          </button>
+          {/* Pattern vs. Song Mode Switcher */}
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-1">
+            {(["pattern", "song"] as const).map((item) => {
+              const isActive = playbackMode === item;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setPlaybackMode(item)}
+                  style={
+                    isActive
+                      ? {
+                        backgroundColor: "var(--accent-secondary)",
+                        color: "var(--accent-secondary-contrast)",
+                      }
+                      : undefined
+                  }
+                  className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${isActive
+                    ? "shadow-sm"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                >
+                  {item}
+                </button>
+              );
+            })}
+          </div>
 
-          <button
-            type="button"
-            onClick={handleExportWavClick}
-            title="Export pattern or song to .wav (Phase 5)"
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] transition hover:border-[var(--accent-primary)]"
-          >
-            Export .wav
-          </button>
+          {/* Step / Bar Readout + Actions + Theme Switcher */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 font-mono text-xs text-[var(--text-muted)]">
+              {playbackMode === "song" ? (
+                <>
+                  <span>BAR</span>
+                  <span className="font-semibold text-[var(--accent-primary)]">
+                    {String(songBar + 1).padStart(2, "0")}
+                  </span>
+                  <span className="text-[var(--border-strong)]">|</span>
+                </>
+              ) : null}
+              <span>STEP</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {String(displayStep).padStart(2, "0")}
+              </span>
+              <span>/ {displayStepTotal}</span>
+              <span className="text-[var(--border-strong)]">|</span>
+              <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
+              <span>/ {totalTimeLabel}</span>
+            </div>
 
-          <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
-            <span className="text-[10px] font-semibold tracking-wider uppercase">Theme</span>
-            <select
-              aria-label="Color theme"
-              value={theme}
-              onChange={(e) => handleThemeChange(e.target.value as ThemeId)}
-              className="rounded bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+            <button
+              type="button"
+              onClick={handleSaveLoadClick}
+              title="Save or load project snapshot"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
-              {THEME_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </div>
+              Save / Load
+            </button>
 
-      {/* Subtle bottom accent hairline */}
-      <div
-        className="h-[1px] w-full opacity-50"
-        style={{
-          background:
-            "linear-gradient(90deg, transparent 0%, var(--accent-primary) 35%, var(--accent-secondary) 65%, transparent 100%)",
-        }}
-      />
-    </header>
+            <button
+              type="button"
+              onClick={handleExportWavClick}
+              disabled={isExportingWav}
+              title="Export pattern or song to .wav"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] transition hover:border-[var(--accent-primary)] disabled:opacity-50"
+            >
+              {isExportingWav ? "Rendering..." : "Export .wav"}
+            </button>
+
+            <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
+              <span className="text-[10px] font-semibold tracking-wider uppercase">Theme</span>
+              <select
+                aria-label="Color theme"
+                value={theme}
+                onChange={(e) => handleThemeChange(e.target.value as ThemeId)}
+                className="rounded bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+              >
+                {THEME_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+
+        {/* Subtle bottom accent hairline */}
+        <div
+          className="h-[1px] w-full opacity-50"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent 0%, var(--accent-primary) 35%, var(--accent-secondary) 65%, transparent 100%)",
+          }}
+        />
+      </header>
+
+      {/* Save / Load Project Modal */}
+      {isProjectModalOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save or Load Project"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <div>
+                <h2 className="text-sm font-bold">Saved Projects</h2>
+                <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                  Room: {roomId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsProjectModalOpen(false)}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                Close
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveProject(e)} className="mt-4 flex gap-2">
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                placeholder="Project name (e.g. Late Night Arp v1)"
+                maxLength={120}
+                className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={isSavingProject}
+                className="rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-primary-contrast)] transition hover:opacity-90 disabled:opacity-50"
+              >
+                {isSavingProject ? "Saving..." : "Save Snapshot"}
+              </button>
+            </form>
+
+            {statusMessage ? (
+              <p className="mt-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                {statusMessage}
+              </p>
+            ) : null}
+
+            {errorMessage ? (
+              <p className="mt-2.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
+                {errorMessage}
+              </p>
+            ) : null}
+
+            <div className="mt-4 max-h-64 space-y-2 overflow-y-auto pr-1">
+              {isLoadingProjects ? (
+                <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                  Loading saved projects...
+                </p>
+              ) : projects.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                  No saved snapshots for this room yet.
+                </p>
+              ) : (
+                projects.map((proj) => {
+                  const isBusy = busyProjectId === proj.id;
+                  return (
+                    <div
+                      key={proj.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          {proj.name}
+                        </p>
+                        <p className="font-mono text-[10px] text-[var(--text-muted)]">
+                          {new Date(proj.updatedAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleLoadProject(proj.id)}
+                          className="rounded-md bg-[var(--accent-secondary)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-secondary-contrast)] transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {isBusy ? "..." : "Load"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDeleteProject(proj.id, proj.name)}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2 py-1 text-xs font-semibold text-[var(--text-muted)] transition hover:text-rose-400 disabled:opacity-50"
+                        >
+                          Del
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Export .wav Modal */}
+      {isExportModalOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Audio as WAV"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <div>
+                <h2 className="text-sm font-bold">Export Audio (.wav)</h2>
+                <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                  Offline PCM Render • {bpm} BPM
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isExportingWav}
+                onClick={() => setIsExportModalOpen(false)}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <div>
+                <span className="mb-1.5 block text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                  Export Scope
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["pattern", "song"] as const).map((scope) => {
+                    const isSelected = exportScope === scope;
+                    return (
+                      <button
+                        key={scope}
+                        type="button"
+                        disabled={isExportingWav}
+                        onClick={() => setExportScope(scope)}
+                        style={
+                          isSelected
+                            ? {
+                              backgroundColor: "var(--accent-secondary)",
+                              color: "var(--accent-secondary-contrast)",
+                            }
+                            : undefined
+                        }
+                        className={`rounded-lg border px-3 py-2 font-semibold capitalize transition ${isSelected
+                          ? "border-transparent shadow-sm"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                      >
+                        {scope === "pattern"
+                          ? `Active Pattern (${activePattern?.name ?? "Pattern 1"})`
+                          : `Full Song (${songClips.length} ${songClips.length === 1 ? "clip" : "clips"})`}
+                      </button>
+                    );
+                  })}
+                </div>
+                {exportScope === "song" && songClips.length === 0 ? (
+                  <p className="mt-1.5 text-[11px] text-amber-300">
+                    No clips placed in the Song Grid yet—exporting will render 1 empty bar.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    Sample Rate
+                  </span>
+                  <select
+                    value={exportSampleRate}
+                    disabled={isExportingWav}
+                    onChange={(e) =>
+                      setExportSampleRate(Number(e.target.value) as WavExportOptions["sampleRate"])
+                    }
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+                  >
+                    <option value={44100}>44,100 Hz (CD)</option>
+                    <option value={48000}>48,000 Hz (Studio)</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    Bit Depth
+                  </span>
+                  <select
+                    value={exportBitDepth}
+                    disabled={isExportingWav}
+                    onChange={(e) => setExportBitDepth(Number(e.target.value) as WavBitDepth)}
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+                  >
+                    <option value={16}>16-bit PCM</option>
+                    <option value={24}>24-bit PCM</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {exportSuccess ? (
+              <p className="mt-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                {exportSuccess}
+              </p>
+            ) : null}
+
+            {exportError ? (
+              <p className="mt-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300">
+                {exportError}
+              </p>
+            ) : null}
+
+            <div className="mt-5 flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <button
+                type="button"
+                disabled={isExportingWav}
+                onClick={() => setIsExportModalOpen(false)}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isExportingWav}
+                onClick={() => void handleConfirmExportWav()}
+                className="rounded-lg bg-[var(--accent-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-primary-contrast)] transition hover:opacity-90 disabled:opacity-50"
+              >
+                {isExportingWav ? "Rendering .wav..." : "Download .wav"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }

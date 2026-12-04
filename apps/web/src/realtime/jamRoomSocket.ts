@@ -52,6 +52,12 @@ export class JamRoomSocket {
   private readonly messageHandlers = new Set<ServerMessageHandler>();
   private readonly statusHandlers = new Set<ConnectionStatusHandler>();
 
+  subscribe(listener: ServerMessageHandler): () => void {
+    console.log("status:" + getJamRoomSocket().getStatus())
+    console.log("messaseSize:" + getJamRoomSocket().messageHandlers.size)
+    return this.onMessage(listener);
+  }
+
   getStatus(): ConnectionStatus {
     return this.status;
   }
@@ -224,8 +230,13 @@ export class JamRoomSocket {
     if (!isValidServerMessage(parsed)) return;
 
     useJamStore.getState().applyServerMessage(parsed);
+
     for (const handler of this.messageHandlers) {
-      handler(parsed);
+      try {
+        handler(parsed);
+      } catch (err) {
+        console.error("[JamRoomSocket] Message handler failed:", err);
+      }
     }
   }
 

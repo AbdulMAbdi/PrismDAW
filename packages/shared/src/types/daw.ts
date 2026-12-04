@@ -34,6 +34,7 @@ export interface Channel {
   reverbSend: number; // 0..1
   muted: boolean;
   solo: boolean;
+  order?: number;
   synthParams?: SynthParams;
 }
 

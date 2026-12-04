@@ -15,7 +15,6 @@ import type {
 } from "@prismdaw/shared";
 import type { Env } from "./env";
 
-
 export interface SocketAttachment {
   userId: string;
   displayName: string;
@@ -36,7 +35,6 @@ export interface AuthoritativeRoomState {
   chatMessages: ChatMessage[];
 }
 
-
 const PRESENCE_COLORS = [
   "#22d3ee",
   "#f472b6",
@@ -47,6 +45,10 @@ const PRESENCE_COLORS = [
 ] as const;
 
 const MAX_CHAT_MESSAGES = 100;
+const MAX_SDP_LENGTH = 65_536;
+const MAX_ICE_CANDIDATE_LENGTH = 4_096;
+const ICE_RATE_WINDOW_MS = 1_000;
+const MAX_ICE_PER_WINDOW = 60;
 
 function createInitialRoomState(roomId = "default"): AuthoritativeRoomState {
   return {
@@ -59,6 +61,7 @@ function createInitialRoomState(roomId = "default"): AuthoritativeRoomState {
 export class JamRoomDO extends DurableObject<Env> {
   private roomState: AuthoritativeRoomState = createInitialRoomState();
   private isHydrated = false;
+  private iceCounters = new Map<string, { windowStart: number; count: number }>();
 
   protected async ensureHydrated(roomId: string): Promise<void> {
     if (this.isHydrated) return;
@@ -110,21 +113,42 @@ export class JamRoomDO extends DurableObject<Env> {
     return undefined;
   }
 
+  protected isTargetPresent(targetUserId: string): boolean {
+    if (!targetUserId.trim()) return false;
+    return this.roomState.presence.some((user) => user.userId === targetUserId);
+  }
+
+  protected allowIceCandidate(senderId: string): boolean {
+    const now = Date.now();
+    const current = this.iceCounters.get(senderId);
+
+    if (!current || now - current.windowStart >= ICE_RATE_WINDOW_MS) {
+      this.iceCounters.set(senderId, { windowStart: now, count: 1 });
+      return true;
+    }
+
+    if (current.count >= MAX_ICE_PER_WINDOW) {
+      return false;
+    }
+
+    current.count += 1;
+    return true;
+  }
+
   protected async cleanupDisconnectedSocket(ws: WebSocket): Promise<void> {
     const attachment = ws.deserializeAttachment() as SocketAttachment | null;
     if (!attachment) return;
 
     const { userId } = attachment;
 
-    // Reconstruct presence excluding the closing socket
     const prevCount = this.roomState.presence.length;
     const nextPresence = this.getPresenceList(ws);
     const stillConnected = nextPresence.some((u) => u.userId === userId);
 
     let stateChanged = false;
 
-    // 1. Release any pattern soft-locks only if this user has no other active socket
     if (!stillConnected) {
+      this.iceCounters.delete(userId);
       for (const pattern of Object.values(this.roomState.patterns)) {
         if (pattern.lockedByUserId === userId) {
           pattern.lockedByUserId = null;
@@ -145,7 +169,6 @@ export class JamRoomDO extends DurableObject<Env> {
       }
     }
 
-    // 2. Broadcast updated presence if the user actually left
     if (nextPresence.length !== prevCount) {
       this.roomState.seq += 1;
       stateChanged = true;
@@ -161,13 +184,10 @@ export class JamRoomDO extends DurableObject<Env> {
       );
     }
 
-    // 3. Persist updated seq, locks, and presence in a single storage write
     if (stateChanged) {
       await this.ctx.storage.put("roomState", this.roomState);
     }
   }
-
-
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -229,16 +249,20 @@ export class JamRoomDO extends DurableObject<Env> {
       isSpeaking: false,
     };
 
-    // Upsert user in presence list (handles reconnects cleanly)
     const withoutDup = this.roomState.presence.filter((u) => u.userId !== userId);
     this.roomState.presence = [...withoutDup, presenceUser];
     this.roomState.seq += 1;
     await this.ctx.storage.put("roomState", this.roomState);
 
-    // Hydrate the newly connected client with full state (including their own presence)
+    console.log("[JamRoomDO] Socket connected:", {
+      roomId: this.roomState.roomId,
+      userId,
+      role,
+      presenceIds: this.roomState.presence.map((u) => u.userId),
+    });
+
     this.sendSnapshot(server);
 
-    // Notify everyone else in the room
     this.broadcast(
       {
         type: "PRESENCE_UPDATE",
@@ -253,7 +277,7 @@ export class JamRoomDO extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    await this.ensureHydrated(this.roomState.roomId)
+    await this.ensureHydrated(this.roomState.roomId);
     const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
 
     let parsed: ClientMessage;
@@ -280,7 +304,7 @@ export class JamRoomDO extends DurableObject<Env> {
     reason: string,
     wasClean: boolean,
   ): Promise<void> {
-    await this.ensureHydrated(this.roomState.roomId)
+    await this.ensureHydrated(this.roomState.roomId);
     void code;
     void reason;
     void wasClean;
@@ -288,12 +312,10 @@ export class JamRoomDO extends DurableObject<Env> {
   }
 
   override async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
-    await this.ensureHydrated(this.roomState.roomId)
+    await this.ensureHydrated(this.roomState.roomId);
     console.error("[JamRoomDO] WebSocket error:", error);
     await this.cleanupDisconnectedSocket(ws);
   }
-
-
 
   protected async handleClientMessage(
     ws: WebSocket,
@@ -723,18 +745,53 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "VOICE_STATE_UPDATE": {
-        // TODO(realtime): validate voice state transitions and broadcast VOICE_STATE_UPDATE alongside PRESENCE_UPDATE
-        const isSpeaking = message.isSpeaking ?? false;
+        if (typeof message.isInVoice !== "boolean" || typeof message.isMuted !== "boolean") {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "INVALID_VOICE_STATE",
+            message: "Voice state requires boolean isInVoice and isMuted flags.",
+          });
+          return;
+        }
+
+        const isSpeaking =
+          message.isInVoice && !message.isMuted ? Boolean(message.isSpeaking) : false;
+
+        console.log("[JamRoomDO] VOICE_STATE_UPDATE:", {
+          senderId,
+          isInVoice: message.isInVoice,
+          isMuted: message.isMuted,
+          isSpeaking,
+        });
+
         this.roomState.presence = this.roomState.presence.map((u) =>
           u.userId === senderId
-            ? { ...u, isInVoice: message.isInVoice, isMuted: message.isMuted, isSpeaking }
+            ? {
+              ...u,
+              isInVoice: message.isInVoice,
+              isMuted: message.isMuted,
+              isSpeaking,
+            }
             : u,
         );
+
         this.roomState.seq += 1;
+        const nextSeq = this.roomState.seq;
         await this.ctx.storage.put("roomState", this.roomState);
+
+        this.broadcast({
+          type: "VOICE_STATE_UPDATE",
+          seq: nextSeq,
+          senderId,
+          userId: senderId,
+          isInVoice: message.isInVoice,
+          isMuted: message.isMuted,
+          isSpeaking,
+        });
+
         this.broadcast({
           type: "PRESENCE_UPDATE",
-          seq: this.roomState.seq,
+          seq: nextSeq,
           senderId,
           users: this.roomState.presence,
         });
@@ -769,41 +826,130 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "WEBRTC_OFFER": {
-        // TODO(realtime): validate targetUserId presence and SDP payload size before relaying offer
+        if (
+          typeof message.targetUserId !== "string" ||
+          !this.isTargetPresent(message.targetUserId) ||
+          typeof message.sdp !== "string" ||
+          message.sdp.trim().length === 0 ||
+          message.sdp.length > MAX_SDP_LENGTH
+        ) {
+          console.warn("[JamRoomDO] Dropped invalid WEBRTC_OFFER:", {
+            senderId,
+            targetUserId: message.targetUserId,
+            isTargetPresent:
+              typeof message.targetUserId === "string"
+                ? this.isTargetPresent(message.targetUserId)
+                : false,
+            presenceIds: this.roomState.presence.map((u) => u.userId),
+          });
+          return;
+        }
+
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
+          console.log("[JamRoomDO] Relaying WEBRTC_OFFER:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
+            sdpLength: message.sdp.length,
+          });
           this.sendToSocket(target, {
             type: "WEBRTC_OFFER",
             fromUserId: senderId,
             sdp: message.sdp,
+          });
+        } else {
+          console.warn("[JamRoomDO] Target socket not found for WEBRTC_OFFER:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
           });
         }
         break;
       }
 
       case "WEBRTC_ANSWER": {
-        // TODO(realtime): validate targetUserId presence and SDP payload size before relaying answer
+        if (
+          typeof message.targetUserId !== "string" ||
+          !this.isTargetPresent(message.targetUserId) ||
+          typeof message.sdp !== "string" ||
+          message.sdp.trim().length === 0 ||
+          message.sdp.length > MAX_SDP_LENGTH
+        ) {
+          console.warn("[JamRoomDO] Dropped invalid WEBRTC_ANSWER:", {
+            senderId,
+            targetUserId: message.targetUserId,
+            isTargetPresent:
+              typeof message.targetUserId === "string"
+                ? this.isTargetPresent(message.targetUserId)
+                : false,
+            presenceIds: this.roomState.presence.map((u) => u.userId),
+          });
+          return;
+        }
+
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
+          console.log("[JamRoomDO] Relaying WEBRTC_ANSWER:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
+            sdpLength: message.sdp.length,
+          });
           this.sendToSocket(target, {
             type: "WEBRTC_ANSWER",
             fromUserId: senderId,
             sdp: message.sdp,
+          });
+        } else {
+          console.warn("[JamRoomDO] Target socket not found for WEBRTC_ANSWER:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
           });
         }
         break;
       }
 
       case "WEBRTC_ICE_CANDIDATE": {
-        // TODO(realtime): validate ICE candidate payload and rate-limit per socket before relaying
+        if (
+          typeof message.targetUserId !== "string" ||
+          !this.isTargetPresent(message.targetUserId) ||
+          typeof message.candidate !== "string" ||
+          message.candidate.trim().length === 0 ||
+          message.candidate.length > MAX_ICE_CANDIDATE_LENGTH
+        ) {
+          console.warn("[JamRoomDO] Dropped invalid WEBRTC_ICE_CANDIDATE:", {
+            senderId,
+            targetUserId: message.targetUserId,
+            isTargetPresent:
+              typeof message.targetUserId === "string"
+                ? this.isTargetPresent(message.targetUserId)
+                : false,
+          });
+          return;
+        }
+
+        if (!this.allowIceCandidate(senderId)) {
+          console.warn("[JamRoomDO] Rate-limited WEBRTC_ICE_CANDIDATE from:", senderId);
+          return;
+        }
+
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
+          console.log("[JamRoomDO] Relaying WEBRTC_ICE_CANDIDATE:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
+            sdpMid: message.sdpMid,
+            sdpMLineIndex: message.sdpMLineIndex,
+          });
           this.sendToSocket(target, {
             type: "WEBRTC_ICE_CANDIDATE",
             fromUserId: senderId,
             candidate: message.candidate,
             sdpMid: message.sdpMid,
             sdpMLineIndex: message.sdpMLineIndex,
+          });
+        } else {
+          console.warn("[JamRoomDO] Target socket not found for WEBRTC_ICE_CANDIDATE:", {
+            fromUserId: senderId,
+            targetUserId: message.targetUserId,
           });
         }
         break;
