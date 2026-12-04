@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "PrismDAW — Collaborative Browser DAW & WebGL Shader Jam Studio",
+  title: "Prism — Collaborative Browser Music Studio",
   description:
-    "Real-time collaborative FL Studio-lite DAW with audio-reactive WebGL shaders, multiplayer sync, text chat, and P2P WebRTC voice.",
+    "Zero-install collaborative browser music studio with procedural synths, multi-bar Channel Rack & Piano Roll, audio-reactive WebGL2 shaders, Push-to-Talk voice, and lossless .wav export.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

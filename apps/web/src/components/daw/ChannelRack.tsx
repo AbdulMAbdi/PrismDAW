@@ -59,12 +59,12 @@ export function ChannelRack() {
   });
 
   return (
-    <section className="daw-panel min-w-0 rounded-xl p-4">
+    <section className="daw-panel min-w-0 rounded-xl p-3 sm:p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
           Channel Rack — {activePattern.name} ({totalSteps} steps)
         </h2>
-        <span className="text-xs text-[var(--text-muted)]">
+        <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
           Click instrument name to audition &middot; Click melodic preview to edit in Piano Roll
         </span>
       </div>
@@ -91,17 +91,18 @@ export function ChannelRack() {
             const previewMidiSpan = Math.max(4, previewMaxMidi - previewMinMidi);
 
             return (
-              <div key={channel.id} className="flex min-w-max items-center gap-3">
+              <div key={channel.id} className="flex min-w-max items-center gap-2 sm:gap-3">
                 {/* Sticky Instrument Label, Reverb Send & Fixed-Width Action Slot */}
-                <div className="sticky left-0 z-10 grid w-[296px] shrink-0 grid-cols-[148px_68px_56px] items-center gap-1.5 bg-[var(--bg-surface)] pr-2">
+                <div className="sticky left-0 z-10 grid w-[196px] shrink-0 grid-cols-[96px_48px_42px] items-center gap-1 bg-[var(--bg-surface)] pr-1.5 sm:w-[296px] sm:grid-cols-[148px_68px_56px] sm:gap-1.5 sm:pr-2">
                   <button
                     type="button"
+                    title={channel.name}
                     onClick={() => void handlePreviewChannel(channel)}
-                    className="flex min-w-0 items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)]"
+                    className="flex min-w-0 items-center justify-between gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1.5 text-left text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)] sm:px-2.5 sm:py-2 sm:text-xs"
                   >
                     <span className="truncate">{channel.name}</span>
                     <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/20"
+                      className="h-2 w-2 shrink-0 rounded-full ring-1 ring-black/20 sm:h-2.5 sm:w-2.5"
                       style={{ backgroundColor: channel.color }}
                     />
                   </button>
@@ -109,9 +110,9 @@ export function ChannelRack() {
                   {/* Compact Per-Channel Reverb Send (scoped per pattern) */}
                   <label
                     title={`Reverb send: ${Math.round((activePattern.reverbByChannel?.[channel.id] ?? 0) * 100)}%`}
-                    className="flex flex-col gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 py-1"
+                    className="flex flex-col gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1 py-0.5 sm:px-1.5 sm:py-1"
                   >
-                    <span className="flex items-center justify-between font-mono text-[9px] text-[var(--text-muted)]">
+                    <span className="flex items-center justify-between font-mono text-[8px] text-[var(--text-muted)] sm:text-[9px]">
                       <span>REV</span>
                       <span>{Math.round((activePattern.reverbByChannel?.[channel.id] ?? 0) * 100)}</span>
                     </span>
@@ -140,7 +141,7 @@ export function ChannelRack() {
                           }
                           : undefined
                       }
-                      className={`rounded-md border px-2 py-2 text-center text-[10px] font-bold tracking-wide uppercase transition ${isSelectedMelodic
+                      className={`rounded-md border px-1 py-1.5 text-center text-[9px] font-bold tracking-wide uppercase transition sm:px-2 sm:py-2 sm:text-[10px] ${isSelectedMelodic
                         ? "shadow-sm"
                         : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         }`}
@@ -150,7 +151,7 @@ export function ChannelRack() {
                   ) : (
                     <span
                       aria-hidden="true"
-                      className="rounded-md border border-dashed border-[var(--border-subtle)] py-2 text-center font-mono text-[9px] text-[var(--text-muted)] opacity-55"
+                      className="rounded-md border border-dashed border-[var(--border-subtle)] px-1 py-1.5 text-center font-mono text-[8px] text-[var(--text-muted)] opacity-55 sm:px-0 sm:py-2 sm:text-[9px]"
                     >
                       STEP
                     </span>
@@ -222,7 +223,7 @@ export function ChannelRack() {
                   </button>
                 ) : (
                   /* Percussion Channels: Clickable Step Sequencer Buttons */
-                  <div className="flex items-center gap-1">
+                  <div className="flex min-w-max items-center gap-1">
                     {steps.map((step) => {
                       const isCurrentPlayhead = isPlaying && activeStepIndex === step.index;
                       const isBeatStart = step.index % 4 === 0;

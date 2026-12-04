@@ -22,7 +22,7 @@ export function RoomLobby({ roomId, role, defaultDisplayName, onJoin }: RoomLobb
   const meterBarRef = useRef<HTMLDivElement | null>(null);
 
   const isViewer = role === "spectator";
-  const roleHeadline = isViewer ? "Viewer — Read-Only Mode" : "Performer — Full Studio Access";
+  const roleHeadline = isViewer ? "Viewer — Read-Only Mode" : "Producer — Full Studio Access";
 
   const releaseMicResources = useCallback(() => {
     if (rafRef.current !== null) {
@@ -136,12 +136,12 @@ export function RoomLobby({ roomId, role, defaultDisplayName, onJoin }: RoomLobb
       <div className="daw-panel w-full max-w-md space-y-6 rounded-2xl p-6">
         <div className="space-y-2 text-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-control)] px-3 py-1 font-mono text-xs text-[var(--accent-primary)]">
-            <span>Joining Room:</span>
+            <span>Joining Studio:</span>
             <span className="font-bold text-[var(--text-primary)]">{roomId}</span>
           </div>
 
           <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
-            Welcome to PrismDAW
+            Welcome to Prism Studio
           </h1>
 
           <div className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">

@@ -366,44 +366,59 @@ export function ShaderCanvas({ className, showControls = true }: ShaderCanvasPro
 
         {/* Live FPS & Band Meter Overlay */}
         {showOverlay && webglStatus === "ready" ? (
-          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-1 rounded-md border border-white/10 bg-black/65 px-2.5 py-1.5 font-mono text-[10px] text-slate-200 backdrop-blur-sm">
-            <span ref={fpsRef} style={{ color: "var(--accent-primary)" }}>
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-1.5 rounded-md border border-white/10 bg-black/70 px-2.5 py-2 font-mono text-[10px] text-slate-200 shadow-sm backdrop-blur-sm">
+            <span ref={fpsRef} className="font-semibold" style={{ color: "var(--accent-primary)" }}>
               60 FPS
             </span>
             <div className="flex items-center gap-1.5">
               <span className="w-7 text-slate-400">BAS</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
-                <div ref={bassBarRef} className="h-full bg-cyan-400" style={{ width: "0%" }} />
+              <div className="relative h-1.5 w-16 overflow-hidden rounded-full border border-white/10 bg-gradient-to-r from-cyan-500/20 via-white/10 to-white/5">
+                <div
+                  ref={bassBarRef}
+                  className="h-full min-w-[3px] rounded-full bg-gradient-to-r from-cyan-500 via-cyan-400 to-sky-200 shadow-[0_0_6px_rgba(34,211,238,0.45)]"
+                  style={{ width: "0%" }}
+                />
               </div>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-7 text-slate-400">MID</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
-                <div ref={midBarRef} className="h-full bg-violet-400" style={{ width: "0%" }} />
+              <div className="relative h-1.5 w-16 overflow-hidden rounded-full border border-white/10 bg-gradient-to-r from-violet-500/20 via-white/10 to-white/5">
+                <div
+                  ref={midBarRef}
+                  className="h-full min-w-[3px] rounded-full bg-gradient-to-r from-violet-500 via-violet-400 to-fuchsia-200 shadow-[0_0_6px_rgba(167,139,250,0.45)]"
+                  style={{ width: "0%" }}
+                />
               </div>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-7 text-slate-400">TRB</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded bg-white/15">
-                <div ref={trebleBarRef} className="h-full bg-amber-400" style={{ width: "0%" }} />
+              <div className="relative h-1.5 w-16 overflow-hidden rounded-full border border-white/10 bg-gradient-to-r from-amber-500/20 via-white/10 to-white/5">
+                <div
+                  ref={trebleBarRef}
+                  className="h-full min-w-[3px] rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-200 shadow-[0_0_6px_rgba(251,191,36,0.45)]"
+                  style={{ width: "0%" }}
+                />
               </div>
             </div>
           </div>
         ) : null}
 
-        {/* Top-Right Quick Actions (Overlay & Fullscreen) */}
+        {/* Top-Right Quick Actions (HUD Toggle & Fullscreen) */}
         <div className="absolute top-2 right-2 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowOverlay((prev) => !prev)}
-            className="rounded border border-white/20 bg-black/65 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-white/45 hover:text-white"
-          >
-            {showOverlay ? "Hide HUD" : "Show HUD"}
-          </button>
+          {webglStatus === "ready" ? (
+            <button
+              type="button"
+              aria-pressed={showOverlay}
+              onClick={() => setShowOverlay((prev) => !prev)}
+              className="rounded border border-white/20 bg-black/70 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-white/45 hover:text-white"
+            >
+              {showOverlay ? "Hide HUD" : "Show HUD"}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => void handleToggleFullscreen()}
-            className="rounded border border-white/20 bg-black/65 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-cyan-400 hover:text-cyan-200"
+            className="rounded border border-white/20 bg-black/70 px-2 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm transition hover:border-cyan-400 hover:text-cyan-200"
           >
             {isFullscreen ? "Exit" : "Fullscreen"}
           </button>

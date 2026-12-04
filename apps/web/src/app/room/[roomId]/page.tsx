@@ -1,36 +1,29 @@
-import { ChannelRack } from "@/components/daw/ChannelRack";
-import { PatternBar } from "@/components/daw/PatternBar";
-import { PianoRoll } from "@/components/daw/PianoRoll";
-import { RoomSidebar } from "@/components/daw/RoomSidebar";
-import { RoomWorkspaceGate } from "@/components/daw/RoomWorkspaceGate";
-import { ShaderPanel } from "@/components/daw/ShaderPanel";
-import { SongGrid } from "@/components/daw/SongGrid";
-import { TransportBar } from "@/components/daw/TransportBar";
+import { redirect } from "next/navigation";
 
-export interface RoomPageProps {
+export interface LegacyRoomRedirectPageProps {
   params: Promise<{ roomId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
-export default async function RoomPage({ params }: RoomPageProps) {
+export default async function LegacyRoomRedirectPage({
+  params,
+  searchParams,
+}: LegacyRoomRedirectPageProps) {
   const { roomId } = await params;
+  const resolvedSearchParams = await searchParams;
 
-  return (
-    <RoomWorkspaceGate roomId={roomId}>
-      <div className="flex min-h-screen flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-        <TransportBar roomId={roomId} />
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(resolvedSearchParams)) {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        query.append(key, item);
+      }
+    } else if (typeof value === "string") {
+      query.set(key, value);
+    }
+  }
 
-        <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
-          <main className="min-w-0 flex-1 space-y-4 p-4">
-            <ShaderPanel />
-            <PatternBar />
-            <ChannelRack />
-            <PianoRoll />
-            <SongGrid />
-          </main>
-
-          <RoomSidebar />
-        </div>
-      </div>
-    </RoomWorkspaceGate>
-  );
+  const queryString = query.toString();
+  const targetPath = `/studio/${encodeURIComponent(roomId)}${queryString ? `?${queryString}` : ""}`;
+  redirect(targetPath);
 }

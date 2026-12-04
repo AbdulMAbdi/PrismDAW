@@ -43,7 +43,7 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
           onClick={() => setIsOpen(true)}
           className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
         >
-          Open Room Chat ({chatMessages.length})
+          Open Studio Chat ({chatMessages.length})
         </button>
       </div>
     );
@@ -54,7 +54,7 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
       {collapsible ? (
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
-            Room Chat
+            Studio Chat
           </span>
           <button
             type="button"
@@ -72,7 +72,7 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
       >
         {chatMessages.length === 0 ? (
           <p className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-control)] p-4 text-center text-[var(--text-muted)]">
-            Room chat ready. Connect WebSocket to stream live messages.
+            Studio chat ready. Connect WebSocket to stream live messages.
           </p>
         ) : (
           chatMessages.map((msg) => (
@@ -102,7 +102,7 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Message room..."
+          placeholder="Message studio..."
           className="min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
         />
         <button

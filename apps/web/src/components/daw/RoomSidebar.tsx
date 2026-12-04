@@ -1,10 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { UserRole } from "@prismdaw/shared";
 import { PresenceBar } from "@/components/daw/PresenceBar";
 import { RoomChat } from "@/components/daw/RoomChat";
 import { getVoiceChatManager } from "@/realtime/voiceChat";
 import { useJamStore } from "@/store/useJamStore";
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  HOST: "Host",
+  PERFORMER: "Producer",
+  SPECTATOR: "Viewer",
+};
 
 export function RoomSidebar() {
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -202,7 +209,7 @@ export function RoomSidebar() {
                   <span className="font-medium text-[var(--text-primary)]">{user.displayName}</span>
                 </div>
                 <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                  {user.role}
+                  {ROLE_LABELS[user.role]}
                 </span>
               </div>
             ))}

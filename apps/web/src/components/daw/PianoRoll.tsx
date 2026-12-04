@@ -195,9 +195,9 @@ export function PianoRoll() {
   const gridTemplateColumns = `64px repeat(${totalSteps}, minmax(36px, 1fr))`;
 
   return (
-    <section className="daw-panel min-w-0 rounded-xl p-4 select-none">
+    <section className="daw-panel min-w-0 rounded-xl p-3 select-none sm:p-4">
       {/* Header & Melodic Channel Switcher */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <div>
           <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
             Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
@@ -208,8 +208,8 @@ export function PianoRoll() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
             {melodicChannels.map((channel) => {
               const isSelected = selectedChannel?.id === channel.id;
               return (
@@ -217,7 +217,7 @@ export function PianoRoll() {
                   key={channel.id}
                   type="button"
                   onClick={() => handleSelectChannel(channel.id)}
-                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
+                  className={`flex items-center gap-1.5 rounded px-2 py-1 font-medium transition sm:px-2.5 ${
                     isSelected
                       ? "bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-sm"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -291,7 +291,7 @@ export function PianoRoll() {
 
       {/* Scrollable 2-Octave Piano Grid */}
       <div className="daw-scroll max-h-80 w-full overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
-        <div style={{ minWidth: `${64 + totalSteps * 36}px` }} className="w-max min-w-full">
+        <div style={{ minWidth: `max(100%, ${64 + totalSteps * 36}px)` }} className="w-full">
           {/* Step Column Header */}
           <div
             ref={gridRef}

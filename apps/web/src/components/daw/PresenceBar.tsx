@@ -14,7 +14,7 @@ const STATUS_META: Record<ConnectionStatus, { label: string; dotColor: string }>
 
 const ROLE_LABELS: Record<UserRole, string> = {
   HOST: "Host",
-  PERFORMER: "Performer",
+  PERFORMER: "Producer",
   SPECTATOR: "Viewer",
 };
 
@@ -41,7 +41,7 @@ export function PresenceBar() {
 
   const handleCopyInvite = async (role: "performer" | "spectator") => {
     if (typeof window === "undefined") return;
-    const inviteUrl = `${window.location.origin}/room/${encodeURIComponent(roomId)}?role=${role}`;
+    const inviteUrl = `${window.location.origin}/studio/${encodeURIComponent(roomId)}?role=${role}`;
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopiedRole(role);
@@ -58,7 +58,7 @@ export function PresenceBar() {
 
   const handleCreateRoom = () => {
     const nextRoomId = `jam-${crypto.randomUUID().slice(0, 6)}`;
-    router.push(`/room/${nextRoomId}`);
+    router.push(`/studio/${nextRoomId}`);
   };
 
   return (
@@ -74,13 +74,13 @@ export function PresenceBar() {
           <span>{statusInfo.label}</span>
         </div>
 
-        {/* Create Room Button */}
+        {/* New Session Button */}
         <button
           type="button"
           onClick={handleCreateRoom}
           className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)] transition hover:bg-[var(--bg-control-hover)]"
         >
-          + New Room
+          + New Session
         </button>
       </div>
 
@@ -88,17 +88,19 @@ export function PresenceBar() {
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
+          title="Copy Studio Link (Producer)"
           onClick={() => void handleCopyInvite("performer")}
           className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
         >
-          {copiedRole === "performer" ? "Copied!" : "Invite Performer"}
+          {copiedRole === "performer" ? "Copied Link!" : "Invite Producer"}
         </button>
         <button
           type="button"
+          title="Copy Studio Link (Viewer)"
           onClick={() => void handleCopyInvite("spectator")}
           className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-secondary)] hover:text-[var(--text-primary)]"
         >
-          {copiedRole === "spectator" ? "Copied!" : "Invite Viewer"}
+          {copiedRole === "spectator" ? "Copied Link!" : "Invite Viewer"}
         </button>
       </div>
 

@@ -42,8 +42,8 @@ export function PatternBar() {
   };
 
   return (
-    <section className="daw-panel flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
-      <div className="flex flex-wrap items-center gap-2.5">
+    <section className="daw-panel flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
         <span className="text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
           Patterns
         </span>

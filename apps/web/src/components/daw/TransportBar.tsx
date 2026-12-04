@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
 import {
   pauseTransportPlayback,
   setTransportBpm,
@@ -9,14 +11,8 @@ import {
 } from "@/audio/engineSingleton";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
+import { ThemeSelect } from "@/components/daw/ThemeSelect";
 import { normalizeChannelsOrder } from "@/lib/channelOrder";
-import {
-  applyTheme,
-  DEFAULT_THEME,
-  getStoredTheme,
-  THEME_OPTIONS,
-  type ThemeId,
-} from "@/lib/theme";
 import { useJamStore } from "@/store/useJamStore";
 import type {
   RoomSnapshot,
@@ -55,7 +51,6 @@ export function TransportBar({ roomId }: { roomId: string }) {
 
   const [isEditingBpm, setIsEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
-  const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
 
   // Save / Load modal state
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
@@ -75,17 +70,6 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
-
-  useEffect(() => {
-    const stored = getStoredTheme();
-    applyTheme(stored);
-    const frameId = window.requestAnimationFrame(() => {
-      setTheme(stored);
-    });
-    return () => {
-      window.cancelAnimationFrame(frameId);
-    };
-  }, []);
 
   useEffect(() => {
     setTransportBpm(bpm);
@@ -155,11 +139,6 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const handleStepBpm = (delta: number) => {
     setIsEditingBpm(false);
     setBpm(bpm + delta);
-  };
-
-  const handleThemeChange = (nextTheme: ThemeId) => {
-    setTheme(nextTheme);
-    applyTheme(nextTheme);
   };
 
   const handleSaveLoadClick = () => {
@@ -362,24 +341,25 @@ export function TransportBar({ roomId }: { roomId: string }) {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] backdrop-blur-md">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-[var(--text-primary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 text-[var(--text-primary)] sm:gap-3 sm:px-4 sm:py-2.5">
           {/* Brand + Room Badge + Transport Controls */}
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 pr-1">
-              <span
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-black shadow-sm"
-                style={{
-                  background:
-                    "linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))",
-                  color: "var(--accent-primary-contrast)",
-                }}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-2 pr-1 sm:gap-2.5">
+              <Link
+                href="/"
+                aria-label="Prism Studio home"
+                className="flex shrink-0 items-center rounded-md px-1 py-0.5 transition hover:opacity-90"
               >
-                P
-              </span>
-              <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
-                PrismDAW
-              </span>
-              <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                <Image
+                  src="/prism-logo.svg"
+                  alt="Prism Studio"
+                  width={64}
+                  height={36}
+                  priority
+                  className="h-6 w-auto shrink-0 object-contain drop-shadow-[0_0_8px_rgba(56,189,248,0.28)] sm:h-7"
+                />
+              </Link>
+              <span className="max-w-[110px] truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] sm:max-w-none">
                 {roomId}
               </span>
             </div>
@@ -558,8 +538,8 @@ export function TransportBar({ roomId }: { roomId: string }) {
           </div>
 
           {/* Step / Bar Readout + Actions + Theme Switcher */}
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 font-mono text-xs text-[var(--text-muted)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 font-mono text-[11px] text-[var(--text-muted)] sm:gap-2 sm:px-3 sm:py-1.5 sm:text-xs">
               {playbackMode === "song" ? (
                 <>
                   <span>BAR</span>
@@ -598,21 +578,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
               {isExportingWav ? "Rendering..." : "Export .wav"}
             </button>
 
-            <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
-              <span className="text-[10px] font-semibold tracking-wider uppercase">Theme</span>
-              <select
-                aria-label="Color theme"
-                value={theme}
-                onChange={(e) => handleThemeChange(e.target.value as ThemeId)}
-                className="rounded bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
-              >
-                {THEME_OPTIONS.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ThemeSelect />
           </div>
         </div>
 
@@ -637,9 +603,9 @@ export function TransportBar({ roomId }: { roomId: string }) {
           <div className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
               <div>
-                <h2 className="text-sm font-bold">Saved Projects</h2>
+                <h2 className="text-sm font-bold">Saved Projects in This Studio</h2>
                 <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                  Room: {roomId}
+                  Studio ID: {roomId}
                 </p>
               </div>
               <button
@@ -651,14 +617,14 @@ export function TransportBar({ roomId }: { roomId: string }) {
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSaveProject(e)} className="mt-4 flex gap-2">
+            <form onSubmit={(e) => void handleSaveProject(e)} className="mt-4 flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
                 value={projectName}
                 onChange={(e) => setProjectName(e.target.value)}
                 placeholder="Project name (e.g. Late Night Arp v1)"
                 maxLength={120}
-                className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
               />
               <button
                 type="submit"
@@ -688,7 +654,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 </p>
               ) : projects.length === 0 ? (
                 <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-                  No saved snapshots for this room yet.
+                  No saved projects in this studio yet.
                 </p>
               ) : (
                 projects.map((proj) => {

@@ -59,7 +59,7 @@ export function SongGrid() {
   };
 
   return (
-    <section className="daw-panel min-w-0 rounded-xl p-4">
+    <section className="daw-panel min-w-0 rounded-xl p-3 sm:p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
@@ -101,8 +101,8 @@ export function SongGrid() {
 
       <div className="daw-scroll w-full overflow-x-auto pb-1">
         <div
-          style={{ minWidth: `${84 + totalBars * 68}px` }}
-          className="w-max min-w-full space-y-1.5"
+          style={{ minWidth: `max(100%, ${84 + totalBars * 68}px)` }}
+          className="w-full space-y-1.5"
         >
           {/* Scrubbable Bar Timeline Ruler */}
           <div

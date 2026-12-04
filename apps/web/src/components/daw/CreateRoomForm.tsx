@@ -2,10 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  confirmSessionIdentity,
-  getOrCreateSessionIdentity,
-} from "@/realtime/sessionIdentity";
+import { createStudioSessionPath } from "@/components/daw/StartSessionButton";
+import { getOrCreateSessionIdentity } from "@/realtime/sessionIdentity";
 
 export function CreateRoomForm() {
   const router = useRouter();
@@ -27,9 +25,7 @@ export function CreateRoomForm() {
     if (isSubmitting) return;
     setIsSubmitting(true);
 
-    confirmSessionIdentity(displayName);
-    const roomId = `jam-${crypto.randomUUID().slice(0, 6)}`;
-    router.push(`/room/${roomId}`);
+    router.push(createStudioSessionPath(displayName));
   };
 
   return (
@@ -65,7 +61,7 @@ export function CreateRoomForm() {
         }}
         className="w-full rounded-lg px-5 py-2.5 text-sm font-semibold transition hover:opacity-90 disabled:opacity-60"
       >
-        {isSubmitting ? "Creating Room..." : "Create Room"}
+        {isSubmitting ? "Launching Session..." : "Launch Session"}
       </button>
     </form>
   );

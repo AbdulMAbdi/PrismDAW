@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" role="img" aria-label="Prism Studio logo">
+  <defs>
+    
+    <linearGradient id="pMetal" x1="18%" y1="6%" x2="72%" y2="96%">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="16%" stop-color="#E2E8F0" />
+      <stop offset="32%" stop-color="#BAE6FD" />
+      <stop offset="48%" stop-color="#38BDF8" />
+      <stop offset="68%" stop-color="#2563EB" />
+      <stop offset="84%" stop-color="#4338CA" />
+      <stop offset="100%" stop-color="#581C87" />
+    </linearGradient>
+
+    
+    <radialGradient id="pSheen" cx="46%" cy="22%" r="62%" fx="50%" fy="14%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72" />
+      <stop offset="30%" stop-color="#E0F2FE" stop-opacity="0.22" />
+      <stop offset="62%" stop-color="#38BDF8" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.22" />
+    </radialGradient>
+
+    
+    <linearGradient id="pRim" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="35%" stop-color="#E0F2FE" />
+      <stop offset="65%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#3B0764" />
+    </linearGradient>
+
+    
+    <linearGradient id="rismFill" gradientUnits="userSpaceOnUse" x1="0" y1="164" x2="0" y2="238">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="22%" stop-color="#E0F2FE" />
+      <stop offset="48%" stop-color="#38BDF8" />
+      <stop offset="74%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#6B21A8" />
+    </linearGradient>
+
+    
+    <linearGradient id="rismOutline" gradientUnits="userSpaceOnUse" x1="0" y1="164" x2="0" y2="238">
+      <stop offset="0%" stop-color="#334155" />
+      <stop offset="50%" stop-color="#1E1B4B" />
+      <stop offset="100%" stop-color="#3B0764" />
+    </linearGradient>
+
+    <clipPath id="pClip">
+      <path fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
+           M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
+    </clipPath>
+  </defs>
+
+  
+  <g>
+    <path fill="url(#pMetal)" fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
+         M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
+    <rect x="20" y="28" width="220" height="210" fill="url(#pSheen)" clip-path="url(#pClip)" />
+    <path fill="none" stroke="url(#pRim)" stroke-width="3.2" stroke-linejoin="miter" fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
+         M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
+  </g>
+
+  
+  <g fill="url(#rismFill)" stroke="url(#rismOutline)" stroke-width="3.2" stroke-linejoin="round">
+    
+    <path d="M 166 236 L 166 166 L 181 166 L 181 178 C 187 168, 196 164, 211 166 L 209 179 C 196 177, 184 182, 181 196 L 181 236 Z" />
+
+    
+    <g stroke-width="2.2">
+      <rect x="214" y="195" width="4" height="12" rx="2" />
+      <rect x="222" y="182" width="4.5" height="38" rx="2.25" />
+      <rect x="230.5" y="164" width="4.8" height="74" rx="2.4" />
+      <path d="M 243 138 L 246 201 L 243 262 L 240 201 Z" />
+      <rect x="250.7" y="164" width="4.8" height="74" rx="2.4" />
+      <rect x="259.5" y="182" width="4.5" height="38" rx="2.25" />
+      <rect x="268" y="195" width="4" height="12" rx="2" />
+    </g>
+
+    
+    <path d="M 336 172 L 330 184 C 321 178, 311 176, 303 177 C 296 178, 293 181, 294 185 C 295 189, 300 191, 311 193 C 329 196, 340 202, 340 215 C 340 229, 326 238, 306 238 C 294 238, 284 235, 277 230 L 283 219 C 290 224, 299 226, 308 226 C 318 226, 324 222, 324 216 C 324 211, 319 208, 307 206 C 289 203, 279 197, 279 185 C 279 172, 291 164, 309 164 C 320 164, 329 167, 336 172 Z" />
+
+    
+    <path d="M 354 236 L 354 166 L 369 166 L 369 176 C 375 167, 384 164, 394 164 C 403 164, 410 168, 414 176 C 420 167, 429 164, 440 164 C 453 164, 462 173, 462 188 L 462 236 L 447 236 L 447 190 C 447 181, 441 177, 433 177 C 424 177, 416 182, 416 193 L 416 236 L 401 236 L 401 190 C 401 181, 395 177, 387 177 C 378 177, 369 182, 369 193 L 369 236 Z" />
+  </g>
+</svg>

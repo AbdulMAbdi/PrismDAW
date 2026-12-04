@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Prism Studio icon">
+  <defs>
+    <linearGradient id="satinSpectrum" x1="18%" y1="6%" x2="84%" y2="94%">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="16%" stop-color="#E2E8F0" />
+      <stop offset="34%" stop-color="#BAE6FD" />
+      <stop offset="52%" stop-color="#38BDF8" />
+      <stop offset="72%" stop-color="#2563EB" />
+      <stop offset="88%" stop-color="#4338CA" />
+      <stop offset="100%" stop-color="#581C87" />
+    </linearGradient>
+    <linearGradient id="hairlineRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="45%" stop-color="#E0F2FE" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#3B0764" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
+
+  <path fill="url(#satinSpectrum)" stroke="url(#hairlineRim)" stroke-width="1.4" stroke-linejoin="miter" fill-rule="evenodd" d="M 24 114 L 49 14 L 84 14 C 107 14, 117 29, 111 48 C 106 65, 91 74, 71 74 L 55 74 L 45 114 Z
+       M 62 30 L 79 30 C 89 30, 92 37, 89 46 C 87 53, 81 58, 72 58 L 55 58 Z" />
+</svg>
