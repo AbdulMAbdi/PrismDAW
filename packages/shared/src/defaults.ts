@@ -1,6 +1,25 @@
-import type { Channel, Pattern, SongClip, Step, TransportState } from "./types/daw";
+import type {
+    Channel,
+    InstrumentPreset,
+    Pattern,
+    SongClip,
+    Step,
+    TransportState,
+} from "./types/daw";
 import type { RoomSnapshot } from "./types/realtime";
 import type { ShaderUniforms } from "./types/shader";
+
+export const DEFAULT_SONG_TITLE = "Untitled Session";
+
+export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
+    { id: "kick", label: "Kick 808", kind: "kick", category: "percussion", defaultColor: "#22d3ee" },
+    { id: "snare", label: "Snare Clap", kind: "snare", category: "percussion", defaultColor: "#f472b6" },
+    { id: "hihat", label: "Closed Hat", kind: "hihat", category: "percussion", defaultColor: "#facc15" },
+    { id: "synth", label: "Prism Lead", kind: "synth", category: "melodic", defaultColor: "#a78bfa" },
+    { id: "piano", label: "Prism Keys", kind: "piano", category: "melodic", defaultColor: "#38bdf8" },
+    { id: "guitar", label: "Nylon Pluck", kind: "guitar", category: "melodic", defaultColor: "#fb923c" },
+    // TODO(instruments): register additional procedural drum & synth presets here
+];
 
 export function createEmptySteps(length = 16): Step[] {
     return Array.from({ length }, (_, index) => ({
@@ -33,6 +52,7 @@ export function createDefaultChannels(): Record<string, Channel> {
     return {
         kick: {
             id: "kick",
+            instrumentId: "kick",
             name: "Kick 808",
             kind: "kick",
             color: "#22d3ee",
@@ -45,6 +65,7 @@ export function createDefaultChannels(): Record<string, Channel> {
         },
         snare: {
             id: "snare",
+            instrumentId: "snare",
             name: "Snare Clap",
             kind: "snare",
             color: "#f472b6",
@@ -57,6 +78,7 @@ export function createDefaultChannels(): Record<string, Channel> {
         },
         hihat: {
             id: "hihat",
+            instrumentId: "hihat",
             name: "Closed Hat",
             kind: "hihat",
             color: "#facc15",
@@ -69,6 +91,7 @@ export function createDefaultChannels(): Record<string, Channel> {
         },
         synth: {
             id: "synth",
+            instrumentId: "synth",
             name: "Prism Lead",
             kind: "synth",
             color: "#a78bfa",
@@ -92,6 +115,7 @@ export function createDefaultChannels(): Record<string, Channel> {
         },
         piano: {
             id: "piano",
+            instrumentId: "piano",
             name: "Prism Keys",
             kind: "piano",
             color: "#38bdf8",
@@ -104,6 +128,7 @@ export function createDefaultChannels(): Record<string, Channel> {
         },
         guitar: {
             id: "guitar",
+            instrumentId: "guitar",
             name: "Nylon Pluck",
             kind: "guitar",
             color: "#fb923c",
@@ -176,6 +201,7 @@ export function createDefaultShaderUniforms(): ShaderUniforms {
 export function createDefaultRoomSnapshot(roomId = "default"): RoomSnapshot {
     return {
         roomId,
+        songTitle: DEFAULT_SONG_TITLE,
         hostUserId: null,
         channels: createDefaultChannels(),
         patterns: createDefaultPatterns(),
@@ -184,5 +210,48 @@ export function createDefaultRoomSnapshot(roomId = "default"): RoomSnapshot {
         shaderUniforms: createDefaultShaderUniforms(),
         presence: [],
         chatMessages: [],
+    };
+}
+
+export function getPatternDisplayName(pattern: Pick<Pattern, "id" | "name">): string {
+    const trimmed = pattern.name?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : pattern.id;
+}
+
+export function getSongDisplayTitle(songTitle?: string | null): string {
+    const trimmed = songTitle?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_SONG_TITLE;
+}
+
+export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
+    const normalizedChannels: Record<string, Channel> = {};
+    const channelEntries = Object.entries(snapshot.channels ?? {});
+
+    channelEntries.forEach(([key, channel], index) => {
+        const defaultOrderIdx = DEFAULT_CHANNEL_ORDER.indexOf(
+            channel.id as (typeof DEFAULT_CHANNEL_ORDER)[number],
+        );
+        const rawVolume = typeof channel.volume === "number" && Number.isFinite(channel.volume)
+            ? channel.volume
+            : 1;
+        const clampedVolume = Math.max(0, Math.min(1, rawVolume));
+
+        normalizedChannels[key] = {
+            ...channel,
+            instrumentId: channel.instrumentId ?? channel.id,
+            volume: clampedVolume,
+            order:
+                typeof channel.order === "number" && Number.isFinite(channel.order)
+                    ? channel.order
+                    : defaultOrderIdx >= 0
+                        ? defaultOrderIdx
+                        : index,
+        };
+    });
+
+    return {
+        ...snapshot,
+        songTitle: getSongDisplayTitle(snapshot.songTitle),
+        channels: normalizedChannels,
     };
 }

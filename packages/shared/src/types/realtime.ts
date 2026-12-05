@@ -37,6 +37,8 @@ export interface EventLogEntry {
 
 export interface RoomSnapshot {
   roomId: string;
+  /** User-facing session/song title; defaults to "Untitled Session" when omitted. */
+  songTitle?: string;
   hostUserId?: string | null;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
@@ -63,6 +65,13 @@ export type ClientMessage =
   | { type: "NOTE_UPSERT"; patternId: string; channelId: string; note: PianoNote }
   | { type: "NOTE_DELETE"; patternId: string; channelId: string; noteId: string }
   | { type: "CHANNEL_REVERB_UPDATE"; patternId: string; channelId: string; reverbSend: number }
+  // TODO(sync): handle in JamRoomDO and applyServerMessage (v2 dynamic channels & naming)
+  | { type: "CHANNEL_ADD"; channel: Channel }
+  | { type: "CHANNEL_REMOVE"; channelId: string }
+  | { type: "CHANNEL_REORDER"; channelIds: string[] }
+  | { type: "CHANNEL_VOLUME_UPDATE"; channelId: string; volume: number }
+  | { type: "PATTERN_RENAME"; patternId: string; name: string }
+  | { type: "SONG_RENAME"; title: string }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; clipId: string }
   | { type: "TRANSPORT_UPDATE"; patch: Partial<TransportState> }
@@ -139,6 +148,19 @@ export type ServerMessage =
     channelId: string;
     reverbSend: number;
   }
+  // TODO(sync): handle in JamRoomDO and applyServerMessage (v2 dynamic channels & naming)
+  | { type: "CHANNEL_ADD"; seq: number; senderId: string; channel: Channel }
+  | { type: "CHANNEL_REMOVE"; seq: number; senderId: string; channelId: string }
+  | { type: "CHANNEL_REORDER"; seq: number; senderId: string; channelIds: string[] }
+  | {
+    type: "CHANNEL_VOLUME_UPDATE";
+    seq: number;
+    senderId: string;
+    channelId: string;
+    volume: number;
+  }
+  | { type: "PATTERN_RENAME"; seq: number; senderId: string; patternId: string; name: string }
+  | { type: "SONG_RENAME"; seq: number; senderId: string; title: string }
   | { type: "SONG_CLIP_UPSERT"; seq: number; senderId: string; clip: SongClip }
   | { type: "SONG_CLIP_DELETE"; seq: number; senderId: string; clipId: string }
   | { type: "TRANSPORT_UPDATE"; seq: number; senderId: string; patch: Partial<TransportState> }

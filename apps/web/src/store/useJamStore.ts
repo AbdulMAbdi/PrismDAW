@@ -3,6 +3,9 @@ import {
   createDefaultReverbByChannel,
   createDefaultRoomSnapshot,
   createEmptySteps,
+  DEFAULT_SONG_TITLE,
+  getSongDisplayTitle,
+  INSTRUMENT_CATALOG,
 } from "@prismdaw/shared";
 import type {
   Channel,
@@ -79,8 +82,11 @@ const VALID_SHADER_PRESETS = new Set<ShaderPresetId>([
 ]);
 
 const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
+const MAX_CHANNELS = 16;
+const MAX_NAME_LENGTH = 48;
 
 export interface JamStoreState {
+  songTitle: string;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
   songClips: SongClip[];
@@ -110,6 +116,13 @@ export interface JamStoreState {
   selectPattern: (patternId: string) => void;
   setPatternLength: (patternId: string, lengthSteps: number) => void;
   setChannelReverbSend: (channelId: string, value: number) => void;
+  // v2 Dynamic Channels & Naming actions
+  addChannel: (instrumentId: string) => void;
+  removeChannel: (channelId: string) => void;
+  reorderChannels: (channelIds: string[]) => void;
+  setChannelVolume: (channelId: string, volume: number) => void;
+  renamePattern: (patternId: string, name: string) => void;
+  renameSong: (title: string) => void;
   selectPianoChannel: (channelId: string) => void;
   upsertPianoNote: (
     patternId: string,
@@ -126,6 +139,7 @@ export interface JamStoreState {
 };
 
 export const useJamStore = create<JamStoreState>((set) => ({
+  songTitle: getSongDisplayTitle(initialSnapshot.songTitle),
   channels: initialSnapshot.channels,
   patterns: initialSnapshot.patterns,
   songClips: initialSnapshot.songClips,
@@ -588,6 +602,182 @@ export const useJamStore = create<JamStoreState>((set) => ({
     emitClientMessage({ type: "CHAT_SEND", content: trimmed });
   },
 
+  // =========================================================================
+  // v2 Dynamic Channels & Naming Actions (Scaffold)
+  // =========================================================================
+  addChannel: (instrumentId) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      if (Object.keys(state.channels).length >= MAX_CHANNELS) return state;
+
+      // TODO(store): look up custom preset synthParams and disambiguate duplicate labels (e.g. "Kick 808 2").
+      const preset = INSTRUMENT_CATALOG.find((item) => item.id === instrumentId);
+      if (!preset) return state;
+
+      const channelId = createEntityId(preset.id);
+      const nextOrder = Object.keys(state.channels).length;
+      const channel: Channel = {
+        id: channelId,
+        instrumentId: preset.id,
+        name: preset.label,
+        kind: preset.kind,
+        color: preset.defaultColor,
+        volume: 0.85,
+        pan: 0,
+        reverbSend: 0,
+        muted: false,
+        solo: false,
+        order: nextOrder,
+      };
+
+      const nextPatterns: Record<string, Pattern> = {};
+      for (const [patternId, pattern] of Object.entries(state.patterns)) {
+        nextPatterns[patternId] = {
+          ...pattern,
+          stepsByChannel: {
+            ...pattern.stepsByChannel,
+            [channelId]: createEmptySteps(pattern.lengthSteps),
+          },
+          notesByChannel: {
+            ...pattern.notesByChannel,
+            [channelId]: [],
+          },
+          reverbByChannel: {
+            ...pattern.reverbByChannel,
+            [channelId]: 0,
+          },
+        };
+      }
+
+      emitClientMessage({ type: "CHANNEL_ADD", channel });
+      return {
+        channels: {
+          ...state.channels,
+          [channelId]: channel,
+        },
+        patterns: nextPatterns,
+      };
+    }),
+
+  removeChannel: (channelId) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      if (!state.channels[channelId]) return state;
+
+      // TODO(store): prevent removing the last channel and fall back selectedPianoChannelId
+      // to another melodic channel if the active Piano Roll channel is deleted.
+      const nextChannels = { ...state.channels };
+      delete nextChannels[channelId];
+
+      const nextPatterns: Record<string, Pattern> = {};
+      for (const [patternId, pattern] of Object.entries(state.patterns)) {
+        const nextSteps = { ...pattern.stepsByChannel };
+        const nextNotes = { ...pattern.notesByChannel };
+        const nextReverb = { ...pattern.reverbByChannel };
+        delete nextSteps[channelId];
+        delete nextNotes[channelId];
+        delete nextReverb[channelId];
+        nextPatterns[patternId] = {
+          ...pattern,
+          stepsByChannel: nextSteps,
+          notesByChannel: nextNotes,
+          reverbByChannel: nextReverb,
+        };
+      }
+
+      const remainingMelodic = Object.values(nextChannels).find(
+        (ch) => ch.kind === "piano" || ch.kind === "guitar" || ch.kind === "synth",
+      );
+
+      emitClientMessage({ type: "CHANNEL_REMOVE", channelId });
+      return {
+        channels: nextChannels,
+        patterns: nextPatterns,
+        selectedPianoChannelId:
+          state.selectedPianoChannelId === channelId
+            ? (remainingMelodic?.id ?? "")
+            : state.selectedPianoChannelId,
+      };
+    }),
+
+  reorderChannels: (channelIds) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      if (channelIds.length === 0) return state;
+
+      // TODO(store): validate full permutation and preserve any channels omitted from channelIds.
+      const nextChannels: Record<string, Channel> = { ...state.channels };
+      const validIds = channelIds.filter((id) => Boolean(nextChannels[id]));
+      validIds.forEach((id, idx) => {
+        const existing = nextChannels[id];
+        if (existing) {
+          nextChannels[id] = { ...existing, order: idx };
+        }
+      });
+
+      emitClientMessage({ type: "CHANNEL_REORDER", channelIds: validIds });
+      return { channels: nextChannels };
+    }),
+
+  setChannelVolume: (channelId, volume) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const channel = state.channels[channelId];
+      if (!channel || !Number.isFinite(volume)) return state;
+
+      const clampedVolume = Math.max(0, Math.min(1, volume));
+      // TODO(audio): multiply voice gain in engineSingleton & OfflineAudioContext export.
+      // TODO(store): consider throttling rapid slider drags before emitting CHANNEL_VOLUME_UPDATE.
+      emitClientMessage({
+        type: "CHANNEL_VOLUME_UPDATE",
+        channelId,
+        volume: clampedVolume,
+      });
+      return {
+        channels: {
+          ...state.channels,
+          [channelId]: {
+            ...channel,
+            volume: clampedVolume,
+          },
+        },
+      };
+    }),
+
+  renamePattern: (patternId, name) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+
+      const sanitized = name.trim().slice(0, MAX_NAME_LENGTH);
+      if (!sanitized || sanitized === pattern.name) return state;
+
+      // TODO(store): add undo/history hook if inline rename is cancelled or reverted.
+      emitClientMessage({ type: "PATTERN_RENAME", patternId, name: sanitized });
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            name: sanitized,
+          },
+        },
+      };
+    }),
+
+  renameSong: (title) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+
+      const sanitized = getSongDisplayTitle(title.trim().slice(0, MAX_NAME_LENGTH));
+      if (sanitized === state.songTitle) return state;
+
+      // TODO(store): prefill Save Project modal default name from songTitle when saving to Neon.
+      emitClientMessage({ type: "SONG_RENAME", title: sanitized });
+      return { songTitle: sanitized };
+    }),
+
   applyServerMessage: (message) =>
     set((state) => {
       // 1. Reject stale or out-of-order messages (ROOM_SNAPSHOT always hydrates)
@@ -619,6 +809,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
             Object.keys(snapshot.patterns).length > 0 ? snapshot.patterns : state.patterns;
           const fallbackPatternId = Object.keys(nextPatterns)[0] ?? null;
           return {
+            songTitle: getSongDisplayTitle(snapshot.songTitle ?? DEFAULT_SONG_TITLE),
             channels:
               Object.keys(snapshot.channels).length > 0 ? snapshot.channels : state.channels,
             patterns: nextPatterns,
@@ -874,6 +1065,134 @@ export const useJamStore = create<JamStoreState>((set) => ({
                 }
                 : user,
             ),
+          };
+        }
+
+        case "CHANNEL_ADD": {
+          const nextChannel = message.channel;
+          if (!nextChannel?.id || state.channels[nextChannel.id]) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const nextPatterns: Record<string, Pattern> = {};
+          for (const [patternId, pattern] of Object.entries(state.patterns)) {
+            nextPatterns[patternId] = {
+              ...pattern,
+              stepsByChannel: {
+                ...pattern.stepsByChannel,
+                [nextChannel.id]:
+                  pattern.stepsByChannel[nextChannel.id] ?? createEmptySteps(pattern.lengthSteps),
+              },
+              notesByChannel: {
+                ...pattern.notesByChannel,
+                [nextChannel.id]: pattern.notesByChannel[nextChannel.id] ?? [],
+              },
+              reverbByChannel: {
+                ...pattern.reverbByChannel,
+                [nextChannel.id]: pattern.reverbByChannel[nextChannel.id] ?? nextChannel.reverbSend ?? 0,
+              },
+            };
+          }
+          return {
+            lastAppliedSeq: message.seq,
+            channels: {
+              ...state.channels,
+              [nextChannel.id]: nextChannel,
+            },
+            patterns: nextPatterns,
+          };
+        }
+
+        case "CHANNEL_REMOVE": {
+          if (!state.channels[message.channelId]) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const nextChannels = { ...state.channels };
+          delete nextChannels[message.channelId];
+
+          const nextPatterns: Record<string, Pattern> = {};
+          for (const [patternId, pattern] of Object.entries(state.patterns)) {
+            const nextSteps = { ...pattern.stepsByChannel };
+            const nextNotes = { ...pattern.notesByChannel };
+            const nextReverb = { ...pattern.reverbByChannel };
+            delete nextSteps[message.channelId];
+            delete nextNotes[message.channelId];
+            delete nextReverb[message.channelId];
+            nextPatterns[patternId] = {
+              ...pattern,
+              stepsByChannel: nextSteps,
+              notesByChannel: nextNotes,
+              reverbByChannel: nextReverb,
+            };
+          }
+
+          const remainingMelodic = Object.values(nextChannels).find(
+            (ch) => ch.kind === "piano" || ch.kind === "guitar" || ch.kind === "synth",
+          );
+          return {
+            lastAppliedSeq: message.seq,
+            channels: nextChannels,
+            patterns: nextPatterns,
+            selectedPianoChannelId:
+              state.selectedPianoChannelId === message.channelId
+                ? (remainingMelodic?.id ?? "")
+                : state.selectedPianoChannelId,
+          };
+        }
+
+        case "CHANNEL_REORDER": {
+          const nextChannels: Record<string, Channel> = { ...state.channels };
+          message.channelIds.forEach((id, idx) => {
+            const existing = nextChannels[id];
+            if (existing) {
+              nextChannels[id] = { ...existing, order: idx };
+            }
+          });
+          return {
+            lastAppliedSeq: message.seq,
+            channels: nextChannels,
+          };
+        }
+
+        case "CHANNEL_VOLUME_UPDATE": {
+          const channel = state.channels[message.channelId];
+          if (!channel || !Number.isFinite(message.volume)) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const clampedVolume = Math.max(0, Math.min(1, message.volume));
+          return {
+            lastAppliedSeq: message.seq,
+            channels: {
+              ...state.channels,
+              [message.channelId]: {
+                ...channel,
+                volume: clampedVolume,
+              },
+            },
+          };
+        }
+
+        case "PATTERN_RENAME": {
+          const pattern = state.patterns[message.patternId];
+          const sanitized = message.name.trim().slice(0, MAX_NAME_LENGTH);
+          if (!pattern || !sanitized) {
+            return { lastAppliedSeq: message.seq };
+          }
+          return {
+            lastAppliedSeq: message.seq,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                name: sanitized,
+              },
+            },
+          };
+        }
+
+        case "SONG_RENAME": {
+          return {
+            lastAppliedSeq: message.seq,
+            songTitle: getSongDisplayTitle(message.title.trim().slice(0, MAX_NAME_LENGTH)),
           };
         }
 

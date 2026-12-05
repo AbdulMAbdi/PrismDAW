@@ -62,6 +62,8 @@ export function SongGrid() {
     <section className="daw-panel min-w-0 rounded-xl p-3 sm:p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
+          {/* TODO(ui): add click-to-rename inline <input> for songTitle wired to renameSong(title).
+              Guard global keyboard shortcuts (e.g. Spacebar play/pause) whenever an <input> is focused. */}
           <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
             Song Grid
           </h2>

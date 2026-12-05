@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
-import { createDefaultRoomSnapshot } from "@prismdaw/shared";
+import {
+  createDefaultRoomSnapshot,
+  createEmptySteps,
+  DEFAULT_SONG_TITLE,
+  getSongDisplayTitle,
+} from "@prismdaw/shared";
 import type {
   Channel,
   ChatMessage,
@@ -24,6 +29,7 @@ export interface SocketAttachment {
 
 export interface AuthoritativeRoomState {
   roomId: string;
+  songTitle: string;
   hostUserId: string | null;
   seq: number;
   channels: Record<string, Channel>;
@@ -45,6 +51,8 @@ const PRESENCE_COLORS = [
 ] as const;
 
 const MAX_CHAT_MESSAGES = 100;
+const MAX_CHANNELS = 16;
+const MAX_NAME_LENGTH = 48;
 const MAX_SDP_LENGTH = 65_536;
 const MAX_ICE_CANDIDATE_LENGTH = 4_096;
 const ICE_RATE_WINDOW_MS = 1_000;
@@ -53,6 +61,7 @@ const MAX_ICE_PER_WINDOW = 60;
 function createInitialRoomState(roomId = "default"): AuthoritativeRoomState {
   return {
     ...createDefaultRoomSnapshot(roomId),
+    songTitle: DEFAULT_SONG_TITLE,
     hostUserId: null,
     seq: 0,
   };
@@ -76,6 +85,7 @@ export class JamRoomDO extends DurableObject<Env> {
       this.roomState = {
         ...stored,
         roomId: stored.roomId || roomId,
+        songTitle: getSongDisplayTitle(stored.songTitle),
         hostUserId: stored.hostUserId ?? null,
         channels: hasChannels ? stored.channels : defaults.channels,
         patterns: hasPatterns ? stored.patterns : defaults.patterns,
@@ -954,6 +964,218 @@ export class JamRoomDO extends DurableObject<Env> {
         }
         break;
       }
+
+      // =========================================================================
+      // v2 Dynamic Channels & Naming Sync Skeleton
+      // =========================================================================
+      case "CHANNEL_ADD": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        if (Object.keys(this.roomState.channels).length >= MAX_CHANNELS) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "MAX_CHANNELS_REACHED",
+            message: `Cannot exceed ${MAX_CHANNELS} channels per studio.`,
+          });
+          return;
+        }
+        const rawChannel = message.channel;
+        if (!rawChannel?.id || this.roomState.channels[rawChannel.id]) return;
+
+        const sanitizedName = rawChannel.name.trim().slice(0, MAX_NAME_LENGTH) || rawChannel.id;
+        const clampedVolume = Number.isFinite(rawChannel.volume)
+          ? Math.max(0, Math.min(1, rawChannel.volume))
+          : 1;
+        const nextOrder = Object.keys(this.roomState.channels).length;
+        const nextChannel: Channel = {
+          ...rawChannel,
+          instrumentId: rawChannel.instrumentId ?? rawChannel.id,
+          name: sanitizedName,
+          volume: clampedVolume,
+          order:
+            typeof rawChannel.order === "number" && Number.isFinite(rawChannel.order)
+              ? rawChannel.order
+              : nextOrder,
+        };
+
+        this.roomState.channels[nextChannel.id] = nextChannel;
+        // TODO(realtime): verify default steps/notes/reverb seeding for all patterns when adding
+        // custom procedural instruments, and broadcast normalized channel payload.
+        for (const pattern of Object.values(this.roomState.patterns)) {
+          pattern.stepsByChannel[nextChannel.id] ??= createEmptySteps(pattern.lengthSteps);
+          pattern.notesByChannel[nextChannel.id] ??= [];
+          pattern.reverbByChannel[nextChannel.id] ??= nextChannel.reverbSend ?? 0;
+        }
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_ADD",
+          seq: this.roomState.seq,
+          senderId,
+          channel: nextChannel,
+        });
+        break;
+      }
+
+      case "CHANNEL_REMOVE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        if (!this.roomState.channels[message.channelId]) return;
+
+        // TODO(realtime): guard against removing the final remaining channel and coordinate
+        // releasing active Piano Roll selection on connected clients when a melodic channel is removed.
+        delete this.roomState.channels[message.channelId];
+        for (const pattern of Object.values(this.roomState.patterns)) {
+          delete pattern.stepsByChannel[message.channelId];
+          delete pattern.notesByChannel[message.channelId];
+          delete pattern.reverbByChannel[message.channelId];
+        }
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_REMOVE",
+          seq: this.roomState.seq,
+          senderId,
+          channelId: message.channelId,
+        });
+        break;
+      }
+
+      case "CHANNEL_REORDER": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        if (!Array.isArray(message.channelIds) || message.channelIds.length === 0) return;
+
+        // TODO(realtime): validate that channelIds is a permutation of current channel keys and
+        // append any omitted channels deterministically at the tail.
+        const validIds = message.channelIds.filter((id) => Boolean(this.roomState.channels[id]));
+        validIds.forEach((id, idx) => {
+          const ch = this.roomState.channels[id];
+          if (ch) {
+            this.roomState.channels[id] = { ...ch, order: idx };
+          }
+        });
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_REORDER",
+          seq: this.roomState.seq,
+          senderId,
+          channelIds: validIds,
+        });
+        break;
+      }
+
+      case "CHANNEL_VOLUME_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const channel = this.roomState.channels[message.channelId];
+        if (!channel || !Number.isFinite(message.volume)) return;
+
+        const clampedVolume = Math.max(0, Math.min(1, message.volume));
+        this.roomState.channels[message.channelId] = {
+          ...channel,
+          volume: clampedVolume,
+        };
+
+        // TODO(realtime): consider coalescing rapid slider drags or throttling broadcast frequency.
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_VOLUME_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          channelId: message.channelId,
+          volume: clampedVolume,
+        });
+        break;
+      }
+
+      case "PATTERN_RENAME": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern || typeof message.name !== "string") return;
+
+        const sanitizedName = message.name.trim().slice(0, MAX_NAME_LENGTH);
+        if (!sanitizedName) return;
+
+        // TODO(realtime): decide whether duplicate pattern names are allowed or disambiguated.
+        this.roomState.patterns[message.patternId] = {
+          ...pattern,
+          name: sanitizedName,
+        };
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "PATTERN_RENAME",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          name: sanitizedName,
+        });
+        break;
+      }
+
+      case "SONG_RENAME": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        if (typeof message.title !== "string") return;
+
+        const sanitizedTitle = getSongDisplayTitle(message.title.trim().slice(0, MAX_NAME_LENGTH));
+        // TODO(realtime): sync songTitle with Neon cold persistence saves when saving projects.
+        this.roomState.songTitle = sanitizedTitle;
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "SONG_RENAME",
+          seq: this.roomState.seq,
+          senderId,
+          title: sanitizedTitle,
+        });
+        break;
+      }
     }
   }
 
@@ -962,6 +1184,7 @@ export class JamRoomDO extends DurableObject<Env> {
 
     const snapshot: RoomSnapshot = {
       roomId: this.roomState.roomId,
+      songTitle: getSongDisplayTitle(this.roomState.songTitle),
       hostUserId: this.roomState.hostUserId,
       channels: this.roomState.channels,
       patterns: this.roomState.patterns,

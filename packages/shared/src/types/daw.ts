@@ -2,6 +2,25 @@ export type PlaybackMode = "pattern" | "song";
 
 export type ChannelKind = "kick" | "snare" | "hihat" | "synth" | "piano" | "guitar";
 
+export type InstrumentCategory = "percussion" | "melodic";
+
+export type InstrumentId =
+  | "kick"
+  | "snare"
+  | "hihat"
+  | "synth"
+  | "piano"
+  | "guitar"
+  | (string & {});
+
+export interface InstrumentPreset {
+  id: InstrumentId;
+  label: string;
+  kind: ChannelKind;
+  category: InstrumentCategory;
+  defaultColor: string;
+}
+
 export type SynthWaveform = "sine" | "triangle" | "sawtooth" | "square";
 
 export interface SynthParams {
@@ -26,9 +45,12 @@ export interface Step {
 
 export interface Channel {
   id: string;
+  /** Instrument catalog preset ID; defaults to `id` for backward compatibility. */
+  instrumentId?: InstrumentId;
   name: string;
   kind: ChannelKind;
   color: string;
+  /** Channel gain (0..1); defaults to 1 when normalizing legacy snapshots. */
   volume: number;
   pan: number;
   reverbSend: number; // 0..1

@@ -49,6 +49,8 @@ export function PatternBar() {
         </span>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* TODO(ui): add click-to-rename inline <input> on pattern tabs wired to renamePattern(pattern.id, nextName).
+              Guard global keyboard shortcuts (e.g. Spacebar play/pause) whenever an <input> is focused. */}
           {patternList.map((pattern) => {
             const isActive = pattern.id === activePatternId;
             return (

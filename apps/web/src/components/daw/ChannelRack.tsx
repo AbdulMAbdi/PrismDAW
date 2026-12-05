@@ -64,9 +64,20 @@ export function ChannelRack() {
         <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
           Channel Rack — {activePattern.name} ({totalSteps} steps)
         </h2>
-        <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
-          Click instrument name to audition &middot; Click melodic preview to edit in Piano Roll
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
+            Click instrument name to audition &middot; Click melodic preview to edit in Piano Roll
+          </span>
+          {/* TODO(ui): wire Instrument Catalog picker popover to addChannel(instrumentId) */}
+          <button
+            type="button"
+            disabled
+            title="Add instrument from catalog (coming soon)"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)] opacity-60 disabled:cursor-not-allowed"
+          >
+            + Add Instrument
+          </button>
+        </div>
       </div>
 
       <div className="daw-scroll w-full overflow-x-auto pb-1">
@@ -93,6 +104,9 @@ export function ChannelRack() {
             return (
               <div key={channel.id} className="flex min-w-max items-center gap-2 sm:gap-3">
                 {/* Sticky Instrument Label, Reverb Send & Fixed-Width Action Slot */}
+                {/* TODO(ui): add per-row remove / move-up / move-down controls (removeChannel, reorderChannels),
+                    a compact channel volume slider slot (setChannelVolume), and percussion step-fill
+                    helpers (e.g. fillEveryNSteps for 2/4/8-step drum fills). */}
                 <div className="sticky left-0 z-10 grid w-[196px] shrink-0 grid-cols-[96px_48px_42px] items-center gap-1 bg-[var(--bg-surface)] pr-1.5 sm:w-[296px] sm:grid-cols-[148px_68px_56px] sm:gap-1.5 sm:pr-2">
                   <button
                     type="button"
