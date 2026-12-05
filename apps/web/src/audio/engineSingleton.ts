@@ -1,4 +1,4 @@
-import { resolveChannelPatternVolume } from "@prismdaw/shared";
+import { isMelodicChannel, resolveChannelPatternVolume } from "@prismdaw/shared";
 import type { AudioFrequencyBands, Channel, Pattern } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
@@ -73,10 +73,10 @@ function schedulePatternAtStep(
         }
     }
 
-    // 2. Melodic Piano Roll notes starting at stepInPattern (piano, guitar, synth)
+    // 2. Melodic Piano Roll notes starting at stepInPattern (piano, guitar, synth, bass)
     for (const channel of allChannels) {
         if (!isChannelAudible(channel)) continue;
-        if (channel.kind !== "piano" && channel.kind !== "guitar" && channel.kind !== "synth") {
+        if (!isMelodicChannel(channel)) {
             continue;
         }
 
@@ -109,6 +109,15 @@ function schedulePatternAtStep(
                 );
             } else if (channel.kind === "guitar") {
                 synthEngine.triggerGuitar(
+                    playTime,
+                    freqHz,
+                    durationSec,
+                    note.velocity * channelVolume,
+                    reverbSend,
+                );
+            } else if (channel.kind === "bass") {
+                synthEngine.triggerBass(
+                    channel.instrumentId ?? "sub-bass",
                     playTime,
                     freqHz,
                     durationSec,

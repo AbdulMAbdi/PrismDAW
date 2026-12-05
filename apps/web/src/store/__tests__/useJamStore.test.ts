@@ -294,7 +294,7 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       });
     });
 
-    it("initializes createPattern with all 6 default channels in canonical order, reverb=0, and volume=0.75", () => {
+    it("initializes createPattern with all 7 default channels in canonical order (including sub-bass), reverb=0, and volume=0.75", () => {
       useJamStore.getState().setChannelReverbSend("kick", 0.5);
       useJamStore.getState().setChannelVolume("kick", 0.3, "pat-1");
 
@@ -305,7 +305,10 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
 
       const newPat = newPatId ? useJamStore.getState().patterns[newPatId] : undefined;
       expect(newPat).toBeDefined();
+      expect(DEFAULT_CHANNEL_ORDER).toHaveLength(7);
+      expect(DEFAULT_CHANNEL_ORDER).toContain("sub-bass");
       expect(Object.keys(newPat?.stepsByChannel ?? {})).toEqual([...DEFAULT_CHANNEL_ORDER]);
+      expect(newPat?.notesByChannel["sub-bass"]).toEqual([]);
 
       for (const chId of DEFAULT_CHANNEL_ORDER) {
         expect(newPat?.reverbByChannel[chId]).toBe(0);
@@ -315,6 +318,19 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       // pat-1 keeps its own volume and reverb untouched
       expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.kick).toBe(0.5);
       expect(useJamStore.getState().patterns["pat-1"]?.volumeByChannel?.kick).toBe(0.3);
+    });
+
+    it("hydrates legacy 6-instrument snapshots without injecting sub-bass", () => {
+      const legacy = createDefaultRoomSnapshot("legacy-6ch");
+      delete legacy.channels["sub-bass"];
+      delete legacy.patterns["pat-1"]?.stepsByChannel["sub-bass"];
+      delete legacy.patterns["pat-1"]?.notesByChannel["sub-bass"];
+      delete legacy.patterns["pat-1"]?.reverbByChannel["sub-bass"];
+      delete legacy.patterns["pat-1"]?.volumeByChannel?.["sub-bass"];
+
+      const normalized = normalizeRoomSnapshot(legacy);
+      expect(Object.keys(normalized.channels)).toHaveLength(6);
+      expect(normalized.channels["sub-bass"]).toBeUndefined();
     });
 
     it("scopes setChannelVolume and CHANNEL_VOLUME_UPDATE per pattern and clamps [0, 1]", () => {

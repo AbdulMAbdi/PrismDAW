@@ -1,7 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { INSTRUMENT_CATALOG, resolveChannelPatternVolume } from "@prismdaw/shared";
+import {
+  INSTRUMENT_CATALOG,
+  isMelodicChannel,
+  resolveChannelPatternVolume,
+} from "@prismdaw/shared";
 import type { Channel } from "@prismdaw/shared";
 import { getChannelSortRank } from "@/lib/channelOrder";
 import { getAudioEngine } from "@/audio/engineSingleton";
@@ -70,7 +74,10 @@ export function ChannelRack() {
     else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
     else if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85 * vol, rev);
     else if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85 * vol, rev);
-    else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
+    else if (channel.kind === "bass") {
+      const c2Hz = midiToFrequency(36);
+      synth.triggerBass(channel.instrumentId ?? "sub-bass", now, c2Hz, 0.5, 0.9 * vol, rev);
+    } else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
   };
 
   const handleFillEveryN = (channelId: string, stepInterval: number, offset = 0) => {
@@ -174,10 +181,7 @@ export function ChannelRack() {
           {orderedChannels.map((channel, index) => {
             const steps = activePattern.stepsByChannel[channel.id] ?? [];
             const notes = activePattern.notesByChannel[channel.id] ?? [];
-            const isMelodic =
-              channel.kind === "piano" ||
-              channel.kind === "guitar" ||
-              channel.kind === "synth";
+            const isMelodic = isMelodicChannel(channel);
             const isSelectedMelodic = selectedPianoChannelId === channel.id;
             const volumeVal = resolveChannelPatternVolume(activePattern, channel);
             const reverbVal = activePattern.reverbByChannel?.[channel.id] ?? 0;

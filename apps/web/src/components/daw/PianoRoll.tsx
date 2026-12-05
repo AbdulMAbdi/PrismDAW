@@ -1,12 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import type { ChannelKind } from "@prismdaw/shared";
+import { isMelodicChannel, resolveChannelPatternVolume } from "@prismdaw/shared";
+import { getChannelSortRank } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
 import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
 
-const MELODIC_KINDS: readonly ChannelKind[] = ["piano", "guitar", "synth"];
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
 const SCALE_MODES = [
   "Piano Keys (B/W)",
@@ -26,20 +26,26 @@ const SCALE_INTERVALS: Record<Exclude<ScaleMode, "Piano Keys (B/W)">, readonly n
   Dorian: [0, 2, 3, 5, 7, 9, 10],
 };
 
+function buildPitchRows(highestMidi: number, lowestMidi: number) {
+  return Array.from({ length: highestMidi - lowestMidi + 1 }, (_, idx) => {
+    const midi = highestMidi - idx;
+    const pitchClass = midi % 12;
+    const noteName = NOTE_NAMES[pitchClass] ?? "C";
+    const octave = Math.floor(midi / 12) - 1;
+    const isBlackKey = noteName.includes("#");
+    return {
+      midi,
+      pitchClass,
+      label: `${noteName}${octave}`,
+      isBlackKey,
+    };
+  });
+}
+
 // 2 octaves from B4 (MIDI 71) down to C3 (MIDI 48)
-const PITCH_ROWS = Array.from({ length: 24 }, (_, idx) => {
-  const midi = 71 - idx;
-  const pitchClass = midi % 12;
-  const noteName = NOTE_NAMES[pitchClass] ?? "C";
-  const octave = Math.floor(midi / 12) - 1;
-  const isBlackKey = noteName.includes("#");
-  return {
-    midi,
-    pitchClass,
-    label: `${noteName}${octave}`,
-    isBlackKey,
-  };
-});
+const STANDARD_PITCH_ROWS = buildPitchRows(71, 48);
+// Bass-friendly range from C4 (MIDI 60) down to C2 (MIDI 36)
+const BASS_PITCH_ROWS = buildPitchRows(60, 36);
 
 export function PianoRoll() {
   const channels = useJamStore((s) => s.channels);
@@ -61,10 +67,12 @@ export function PianoRoll() {
   const [scaleMode, setScaleMode] = useState<ScaleMode>("Piano Keys (B/W)");
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
-  const melodicChannels = Object.values(channels).filter((ch) =>
-    MELODIC_KINDS.includes(ch.kind),
-  );
+  const melodicChannels = Object.values(channels)
+    .filter((ch) => isMelodicChannel(ch))
+    .sort((a, b) => getChannelSortRank(a) - getChannelSortRank(b));
   const selectedChannel = channels[selectedPianoChannelId] ?? melodicChannels[0];
+  const isBassChannel = selectedChannel?.kind === "bass";
+  const pitchRows = isBassChannel ? BASS_PITCH_ROWS : STANDARD_PITCH_ROWS;
   const notes =
     activePattern && selectedChannel
       ? (activePattern.notesByChannel[selectedChannel.id] ?? [])
@@ -119,13 +127,24 @@ export function PianoRoll() {
 
     const now = audioCtx.currentTime;
     const freqHz = midiToFrequency(midi);
+    const vol = resolveChannelPatternVolume(activePattern, selectedChannel);
+    const rev = activePattern?.reverbByChannel?.[selectedChannel.id] ?? 0;
 
     if (selectedChannel.kind === "piano") {
-      synth.triggerPiano(now, freqHz, 0.35, 0.8);
+      synth.triggerPiano(now, freqHz, 0.35, 0.8 * vol, rev);
     } else if (selectedChannel.kind === "guitar") {
-      synth.triggerGuitar(now, freqHz, 0.45, 0.85);
+      synth.triggerGuitar(now, freqHz, 0.45, 0.85 * vol, rev);
+    } else if (selectedChannel.kind === "bass") {
+      synth.triggerBass(
+        selectedChannel.instrumentId ?? "sub-bass",
+        now,
+        freqHz,
+        0.45,
+        0.9 * vol,
+        rev,
+      );
     } else {
-      synth.triggerSynthNote(now, freqHz, 0.8);
+      synth.triggerSynthNote(now, freqHz, 0.35, 0.8 * vol, rev);
     }
   };
 
@@ -203,8 +222,8 @@ export function PianoRoll() {
             Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
-            C3–B4 (2 octaves) &middot; {totalSteps} steps &middot; {notes.length} note(s) &middot;
-            Drag note to resize, click to remove
+            {isBassChannel ? "C2–C4 (bass range)" : "C3–B4 (2 octaves)"} &middot; {totalSteps}{" "}
+            steps &middot; {notes.length} note(s) &middot; Drag note to resize, click to remove
           </p>
         </div>
 
@@ -329,8 +348,8 @@ export function PianoRoll() {
             })}
           </div>
 
-          {/* 2-Octave Pitch Rows (B4 down to C3) */}
-          {PITCH_ROWS.map((row) => {
+          {/* Pitch Rows (C2–C4 for bass, C3–B4 for other melodic instruments) */}
+          {pitchRows.map((row) => {
             const inScale = isInScale(row.pitchClass, row.isBlackKey);
             const isRoot = isRootPitch(row.pitchClass);
 

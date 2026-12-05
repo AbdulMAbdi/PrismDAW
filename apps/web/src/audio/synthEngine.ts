@@ -1,4 +1,4 @@
-import type { SynthParams } from "@prismdaw/shared";
+import type { InstrumentId } from "@prismdaw/shared";
 
 export function midiToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -279,6 +279,83 @@ export class SynthEngine {
 
     source.start(time);
     source.stop(stopTime + 0.01);
+  }
+
+  /**
+   * Dispatches melodic bass notes by catalog `instrumentId` against `BaseAudioContext`.
+   * Uses a temporary click-free sine fallback until each individual bass DSP recipe is built.
+   */
+  triggerBass(
+    instrumentId: InstrumentId,
+    time: number,
+    freqHz: number,
+    durationSec = 0.4,
+    velocity = 0.85,
+    reverbSend = 0,
+  ): void {
+    switch (instrumentId) {
+      case "sub-bass":
+        // TODO(dsp): pure sine sub + subtle 2nd harmonic warmth / soft saturation + tight click-free sub envelope
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "acid-bass":
+        // TODO(dsp): TB-303 style saw/square oscillator + resonant lowpass filter envelope with accent/decay
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "reese-bass":
+        // TODO(dsp): dual detuned sawtooth oscillators + warm lowpass filter + subtle chorus/phase movement
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "pluck-bass":
+        // TODO(dsp): snappy lowpass filter decay pluck with woody attack transient
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "fm-bass":
+        // TODO(dsp): 2-op FM bass (modulator ratio 1:1 or 2:1) with fast mod-index decay for metallic punch
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "analog-bass":
+        // TODO(dsp): classic Moog-style dual-oscillator saw+sub with warm lowpass filter envelope
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      case "dub-bass":
+        // TODO(dsp): deep filtered triangle/sine with soft sub-octave weight and warm lowpass
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+      default:
+        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        break;
+    }
+  }
+
+  private triggerBassSineFallback(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeDuration = Math.max(0.05, durationSec);
+    const releaseSec = 0.08;
+    const stopTime = time + safeDuration + releaseSec;
+    const peakGain = Math.max(0.001, velocity * 0.75);
+
+    const osc = this.ctx.createOscillator();
+    const ampGain = this.ctx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(Math.max(24, freqHz), time);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.008);
+    ampGain.gain.setValueAtTime(peakGain, time + safeDuration);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    osc.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    osc.start(time);
+    osc.stop(stopTime + 0.01);
   }
 
   private getOrCreateGuitarBuffer(freqHz: number): AudioBuffer {

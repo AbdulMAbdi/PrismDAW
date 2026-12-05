@@ -1,8 +1,17 @@
 export type PlaybackMode = "pattern" | "song";
 
-export type ChannelKind = "kick" | "snare" | "hihat" | "synth" | "piano" | "guitar";
+export type ChannelKind = "kick" | "snare" | "hihat" | "synth" | "piano" | "guitar" | "bass";
 
 export type InstrumentCategory = "percussion" | "melodic";
+
+export type BassInstrumentId =
+  | "sub-bass"
+  | "acid-bass"
+  | "reese-bass"
+  | "pluck-bass"
+  | "fm-bass"
+  | "analog-bass"
+  | "dub-bass";
 
 export type InstrumentId =
   | "kick"
@@ -11,6 +20,7 @@ export type InstrumentId =
   | "synth"
   | "piano"
   | "guitar"
+  | BassInstrumentId
   | (string & {});
 
 export interface InstrumentPreset {

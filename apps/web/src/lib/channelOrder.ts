@@ -7,7 +7,10 @@ export function getChannelSortRank(channel: Channel): number {
     const canonicalIdx = DEFAULT_CHANNEL_ORDER.indexOf(
         channel.id as (typeof DEFAULT_CHANNEL_ORDER)[number],
     );
-    return canonicalIdx >= 0 ? canonicalIdx : Number.MAX_SAFE_INTEGER;
+    if (canonicalIdx >= 0) return canonicalIdx;
+    // Place added bass channels right after the canonical sub-bass slot
+    if (channel.kind === "bass") return DEFAULT_CHANNEL_ORDER.length;
+    return Number.MAX_SAFE_INTEGER;
 }
 
 export function sortChannels(channels: Record<string, Channel> | Channel[]): Channel[] {

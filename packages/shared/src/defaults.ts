@@ -19,8 +19,25 @@ export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "synth", label: "Prism Lead", kind: "synth", category: "melodic", defaultColor: "#a78bfa" },
     { id: "piano", label: "Prism Keys", kind: "piano", category: "melodic", defaultColor: "#38bdf8" },
     { id: "guitar", label: "Nylon Pluck", kind: "guitar", category: "melodic", defaultColor: "#fb923c" },
+    { id: "sub-bass", label: "Sub Bass", kind: "bass", category: "melodic", defaultColor: "#10b981" },
+    { id: "acid-bass", label: "Acid Bass", kind: "bass", category: "melodic", defaultColor: "#84cc16" },
+    { id: "reese-bass", label: "Reese Bass", kind: "bass", category: "melodic", defaultColor: "#6366f1" },
+    { id: "pluck-bass", label: "Pluck Bass", kind: "bass", category: "melodic", defaultColor: "#14b8a6" },
+    { id: "fm-bass", label: "FM Bass", kind: "bass", category: "melodic", defaultColor: "#ec4899" },
+    { id: "analog-bass", label: "Analog Bass", kind: "bass", category: "melodic", defaultColor: "#f97316" },
+    { id: "dub-bass", label: "Dub Bass", kind: "bass", category: "melodic", defaultColor: "#06b6d4" },
     // TODO(instruments): register additional procedural drum & synth presets here
 ];
+
+export function isMelodicChannel(channel: Pick<Channel, "kind"> | undefined): boolean {
+    if (!channel) return false;
+    return (
+        channel.kind === "piano" ||
+        channel.kind === "guitar" ||
+        channel.kind === "synth" ||
+        channel.kind === "bass"
+    );
+}
 
 export function createEmptySteps(length = 16): Step[] {
     return Array.from({ length }, (_, index) => ({
@@ -77,6 +94,7 @@ export const DEFAULT_CHANNEL_ORDER = [
     "synth",
     "piano",
     "guitar",
+    "sub-bass",
 ] as const;
 
 export function createDefaultChannels(): Record<string, Channel> {
@@ -170,6 +188,19 @@ export function createDefaultChannels(): Record<string, Channel> {
             solo: false,
             order: 5,
         },
+        "sub-bass": {
+            id: "sub-bass",
+            instrumentId: "sub-bass",
+            name: "Sub Bass",
+            kind: "bass",
+            color: "#10b981",
+            volume: DEFAULT_CHANNEL_VOLUME,
+            pan: 0,
+            reverbSend: 0,
+            muted: false,
+            solo: false,
+            order: 6,
+        },
     };
 }
 
@@ -188,11 +219,13 @@ export function createDefaultPatterns(): Record<string, Pattern> {
                 synth: createEmptySteps(),
                 piano: createEmptySteps(),
                 guitar: createEmptySteps(),
+                "sub-bass": createEmptySteps(),
             },
             notesByChannel: {
                 synth: [],
                 piano: [],
                 guitar: [],
+                "sub-bass": [],
             },
             reverbByChannel: createDefaultReverbByChannel(),
             volumeByChannel: createDefaultVolumeByChannel(),

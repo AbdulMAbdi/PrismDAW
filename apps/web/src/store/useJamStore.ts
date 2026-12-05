@@ -9,6 +9,7 @@ import {
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
   INSTRUMENT_CATALOG,
+  isMelodicChannel,
   normalizeRoomSnapshot,
   resolveChannelPatternVolume,
 } from "@prismdaw/shared";
@@ -178,15 +179,6 @@ function normalizeChannelOrderIds(
     }
   }
   return ordered;
-}
-
-function isMelodicChannel(channel: Channel | undefined): boolean {
-  if (!channel) return false;
-  return (
-    channel.kind === "piano" ||
-    channel.kind === "guitar" ||
-    channel.kind === "synth"
-  );
 }
 
 function findFallbackPianoChannelId(
@@ -514,10 +506,15 @@ export const useJamStore = create<JamStoreState>((set) => ({
       const reverbByChannel: Record<string, number> = createDefaultReverbByChannel();
       const volumeByChannel: Record<string, number> = createDefaultVolumeByChannel();
 
-      // 1. Seed the 6 default instruments in canonical default order (0..5)
+      // 1. Seed the 7 default instruments in canonical default order (0..6)
       for (const defaultId of DEFAULT_CHANNEL_ORDER) {
         stepsByChannel[defaultId] = createEmptySteps(lengthSteps);
-        if (defaultId === "synth" || defaultId === "piano" || defaultId === "guitar") {
+        if (
+          defaultId === "synth" ||
+          defaultId === "piano" ||
+          defaultId === "guitar" ||
+          defaultId === "sub-bass"
+        ) {
           notesByChannel[defaultId] = [];
         }
         reverbByChannel[defaultId] = 0;
