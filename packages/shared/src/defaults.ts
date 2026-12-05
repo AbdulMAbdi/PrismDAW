@@ -11,6 +11,15 @@ import type { ShaderUniforms } from "./types/shader";
 
 export const DEFAULT_SONG_TITLE = "Untitled Session";
 export const DEFAULT_CHANNEL_VOLUME = 0.75;
+export const PIANO_ROLL_MIN_MIDI = 36; // C2
+export const PIANO_ROLL_MAX_MIDI = 96; // C7
+export const PIANO_ROLL_DEFAULT_CENTER_MIDI = 54; // F#3 (centers C3–C4)
+export const PIANO_ROLL_BASS_CENTER_MIDI = 44; // G#2 (centers C2–C3)
+
+export function clampPianoMidi(midi: number): number {
+    if (!Number.isFinite(midi)) return PIANO_ROLL_DEFAULT_CENTER_MIDI;
+    return Math.max(PIANO_ROLL_MIN_MIDI, Math.min(PIANO_ROLL_MAX_MIDI, Math.round(midi)));
+}
 
 export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "kick", label: "Kick 808", kind: "kick", category: "percussion", defaultColor: "#22d3ee" },

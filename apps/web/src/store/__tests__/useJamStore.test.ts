@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  clampPianoMidi,
   createDefaultRoomSnapshot,
   DEFAULT_CHANNEL_ORDER,
   DEFAULT_CHANNEL_VOLUME,
@@ -7,6 +8,8 @@ import {
   isMelodicChannel,
   isPercussionChannel,
   normalizeRoomSnapshot,
+  PIANO_ROLL_MAX_MIDI,
+  PIANO_ROLL_MIN_MIDI,
 } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 
@@ -463,6 +466,41 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       expect(nextPat?.notesByChannel[epChannel!.id]).toEqual([]);
       expect(nextPat?.reverbByChannel[epChannel!.id]).toBe(0);
       expect(nextPat?.volumeByChannel?.[epChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
+    });
+
+    it("accepts and clamps Piano Roll MIDI notes across the full C2–C7 (36..96) range", () => {
+      expect(PIANO_ROLL_MIN_MIDI).toBe(36);
+      expect(PIANO_ROLL_MAX_MIDI).toBe(96);
+      expect(PIANO_ROLL_MAX_MIDI - PIANO_ROLL_MIN_MIDI + 1).toBe(61);
+      expect(clampPianoMidi(12)).toBe(36);
+      expect(clampPianoMidi(120)).toBe(96);
+
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "note-c2",
+        midi: 36,
+        startStep: 0,
+        durationSteps: 2,
+        velocity: 0.85,
+      });
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "note-c7",
+        midi: 96,
+        startStep: 4,
+        durationSteps: 2,
+        velocity: 0.85,
+      });
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "note-clamped-high",
+        midi: 127,
+        startStep: 8,
+        durationSteps: 1,
+        velocity: 0.8,
+      });
+
+      const pianoNotes = useJamStore.getState().patterns["pat-1"]?.notesByChannel.piano ?? [];
+      expect(pianoNotes.find((n) => n.id === "note-c2")?.midi).toBe(36);
+      expect(pianoNotes.find((n) => n.id === "note-c7")?.midi).toBe(96);
+      expect(pianoNotes.find((n) => n.id === "note-clamped-high")?.midi).toBe(96);
     });
   });
 });

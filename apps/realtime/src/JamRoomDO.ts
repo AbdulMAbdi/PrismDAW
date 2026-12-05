@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  clampPianoMidi,
   createDefaultRoomSnapshot,
   createEmptySteps,
   DEFAULT_CHANNEL_VOLUME,
@@ -120,6 +121,7 @@ function normalizePatternChannels(
       .filter((n) => n.startStep < pattern.lengthSteps)
       .map((n) => ({
         ...n,
+        midi: clampPianoMidi(n.midi),
         durationSteps: Math.max(
           1,
           Math.min(n.durationSteps, pattern.lengthSteps - n.startStep),
@@ -614,11 +616,15 @@ export class JamRoomDO extends DurableObject<Env> {
         const pattern = this.roomState.patterns[message.patternId];
         if (!pattern) return;
 
+        const normalizedNote = {
+          ...message.note,
+          midi: clampPianoMidi(message.note.midi),
+        };
         const existing = pattern.notesByChannel[message.channelId] ?? [];
-        const hasNote = existing.some((n) => n.id === message.note.id);
+        const hasNote = existing.some((n) => n.id === normalizedNote.id);
         pattern.notesByChannel[message.channelId] = hasNote
-          ? existing.map((n) => (n.id === message.note.id ? message.note : n))
-          : [...existing, message.note];
+          ? existing.map((n) => (n.id === normalizedNote.id ? normalizedNote : n))
+          : [...existing, normalizedNote];
 
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);
@@ -628,7 +634,7 @@ export class JamRoomDO extends DurableObject<Env> {
           senderId,
           patternId: message.patternId,
           channelId: message.channelId,
-          note: message.note,
+          note: normalizedNote,
         });
         break;
       }

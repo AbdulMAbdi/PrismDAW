@@ -1,7 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { isMelodicChannel, resolveChannelPatternVolume } from "@prismdaw/shared";
+import { useEffect, useRef, useState } from "react";
+import {
+  isMelodicChannel,
+  PIANO_ROLL_BASS_CENTER_MIDI,
+  PIANO_ROLL_DEFAULT_CENTER_MIDI,
+  PIANO_ROLL_MAX_MIDI,
+  PIANO_ROLL_MIN_MIDI,
+  resolveChannelPatternVolume,
+} from "@prismdaw/shared";
 import { getChannelSortRank } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
 import { getAudioEngine } from "@/audio/engineSingleton";
@@ -42,10 +49,10 @@ function buildPitchRows(highestMidi: number, lowestMidi: number) {
   });
 }
 
-// 2 octaves from B4 (MIDI 71) down to C3 (MIDI 48)
-const STANDARD_PITCH_ROWS = buildPitchRows(71, 48);
-// Bass-friendly range from C4 (MIDI 60) down to C2 (MIDI 36)
-const BASS_PITCH_ROWS = buildPitchRows(60, 36);
+// Full 5-octave studio range from C7 (MIDI 96) down to C2 (MIDI 36) — 61 semitones
+const PIANO_ROLL_ROWS = buildPitchRows(PIANO_ROLL_MAX_MIDI, PIANO_ROLL_MIN_MIDI);
+const PITCH_ROW_HEIGHT_PX = 25; // h-6 (24px) + 1px bottom border
+const HEADER_HEIGHT_PX = 28;
 
 export function PianoRoll() {
   const channels = useJamStore((s) => s.channels);
@@ -60,23 +67,92 @@ export function PianoRoll() {
   const deletePianoNote = useJamStore((s) => s.deletePianoNote);
   const lastNoteDurationSteps = useJamStore((s) => s.lastNoteDurationSteps);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const justDraggedRef = useRef(false);
+  const lastAutoScrollKeyRef = useRef<string | null>(null);
+
   const [showGhostNotes, setShowGhostNotes] = useState(true);
   const [scaleRoot, setScaleRoot] = useState<(typeof NOTE_NAMES)[number]>("C");
   const [scaleMode, setScaleMode] = useState<ScaleMode>("Piano Keys (B/W)");
+  const [isExpanded, setIsExpanded] = useState(false);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   const melodicChannels = Object.values(channels)
     .filter((ch) => isMelodicChannel(ch))
     .sort((a, b) => getChannelSortRank(a) - getChannelSortRank(b));
   const selectedChannel = channels[selectedPianoChannelId] ?? melodicChannels[0];
-  const isBassChannel = selectedChannel?.kind === "bass";
-  const pitchRows = isBassChannel ? BASS_PITCH_ROWS : STANDARD_PITCH_ROWS;
   const notes =
     activePattern && selectedChannel
       ? (activePattern.notesByChannel[selectedChannel.id] ?? [])
       : [];
+
+  const selectedChannelId = selectedChannel?.id ?? "";
+  const selectedChannelKind = selectedChannel?.kind;
+
+  // Smart default vertical scroll: center on existing notes, or C3–C4 (C2–C3 for bass) on open/switch
+  useEffect(() => {
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl || !selectedChannelId) return;
+
+    const scrollKey = `${activePatternId ?? ""}:${selectedChannelId}`;
+    if (lastAutoScrollKeyRef.current === scrollKey) return;
+    lastAutoScrollKeyRef.current = scrollKey;
+
+    const currentPattern = activePatternId
+      ? useJamStore.getState().patterns[activePatternId]
+      : undefined;
+    const channelNotes = currentPattern?.notesByChannel[selectedChannelId] ?? [];
+    let targetMidi =
+      selectedChannelKind === "bass"
+        ? PIANO_ROLL_BASS_CENTER_MIDI
+        : PIANO_ROLL_DEFAULT_CENTER_MIDI;
+
+    if (channelNotes.length > 0) {
+      let minMidi = PIANO_ROLL_MAX_MIDI;
+      let maxMidi = PIANO_ROLL_MIN_MIDI;
+      for (const note of channelNotes) {
+        if (note.midi < minMidi) minMidi = note.midi;
+        if (note.midi > maxMidi) maxMidi = note.midi;
+      }
+      targetMidi = (minMidi + maxMidi) / 2;
+    }
+
+    const rowIndex = PIANO_ROLL_MAX_MIDI - targetMidi;
+    const viewportHeight = Math.max(0, scrollEl.clientHeight - HEADER_HEIGHT_PX);
+    const nextScrollTop = Math.max(
+      0,
+      Math.round(rowIndex * PITCH_ROW_HEIGHT_PX - viewportHeight / 2 + PITCH_ROW_HEIGHT_PX / 2),
+    );
+
+    const frameId = window.requestAnimationFrame(() => {
+      scrollEl.scrollTop = nextScrollTop;
+    });
+    return () => {
+      window.cancelAnimationFrame(frameId);
+    };
+  }, [activePatternId, selectedChannelId, selectedChannelKind]);
+
+  // Escape key exits full-screen Piano Roll overlay without interfering with focused inputs/selects
+  useEffect(() => {
+    if (!isExpanded) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return;
+      }
+      e.preventDefault();
+      setIsExpanded(false);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isExpanded]);
 
   const rootPitchClass = NOTE_NAMES.indexOf(scaleRoot);
 
@@ -157,13 +233,15 @@ export function PianoRoll() {
     }
   };
 
+  const totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);
+
   const handleCellClick = async (midi: number, stepIndex: number) => {
     if (!activePattern || !selectedChannel) return;
 
     upsertPianoNote(activePattern.id, selectedChannel.id, {
       midi,
       startStep: stepIndex,
-      durationSteps: Math.min(lastNoteDurationSteps, 16 - stepIndex),
+      durationSteps: Math.max(1, Math.min(lastNoteDurationSteps, totalSteps - stepIndex)),
       velocity: 0.85,
     });
     await handleAuditionPitch(midi);
@@ -178,10 +256,10 @@ export function PianoRoll() {
     const patternId = activePattern.id;
     const channelId = selectedChannel.id;
     const initialDuration = targetNote.durationSteps;
-    const maxDuration = 16 - targetNote.startStep;
+    const maxDuration = Math.max(1, totalSteps - targetNote.startStep);
 
     const gridWidth = gridRef.current?.getBoundingClientRect().width ?? 680;
-    const stepWidthPx = Math.max(16, (gridWidth - 64) / 16);
+    const stepWidthPx = Math.max(16, (gridWidth - 64) / totalSteps);
 
     justDraggedRef.current = false;
 
@@ -217,24 +295,41 @@ export function PianoRoll() {
     deletePianoNote(activePattern.id, selectedChannel.id, noteId);
   };
 
-  const totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);
   const stepIndices = Array.from({ length: totalSteps }, (_, index) => index);
   const activeStepIndex = currentStep % totalSteps;
   const gridTemplateColumns = `64px repeat(${totalSteps}, minmax(36px, 1fr))`;
 
   return (
-    <section className="daw-panel min-w-0 rounded-xl p-3 select-none sm:p-4">
-      {/* Header & Melodic Channel Switcher */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-        <div>
-          <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
-            Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
-          </h2>
-          <p className="text-xs text-[var(--text-muted)]">
-            {isBassChannel ? "C2–C4 (bass range)" : "C3–B4 (2 octaves)"} &middot; {totalSteps}{" "}
-            steps &middot; {notes.length} note(s) &middot; Drag note to resize, click to remove
-          </p>
-        </div>
+    <>
+      {isExpanded ? (
+        <div
+          aria-hidden="true"
+          onClick={() => setIsExpanded(false)}
+          className="fixed inset-0 z-40 bg-black/65 backdrop-blur-xs"
+        />
+      ) : null}
+
+      <section
+        role={isExpanded ? "dialog" : undefined}
+        aria-modal={isExpanded ? true : undefined}
+        aria-label={isExpanded ? "Expanded Piano Roll" : undefined}
+        className={
+          isExpanded
+            ? "daw-panel fixed inset-3 z-50 flex min-w-0 flex-col rounded-xl p-3 shadow-2xl select-none sm:inset-5 sm:p-4"
+            : "daw-panel min-w-0 rounded-xl p-3 select-none sm:p-4"
+        }
+      >
+        {/* Header & Melodic Channel Switcher */}
+        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div>
+            <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
+              Piano Roll — {selectedChannel ? selectedChannel.name : "No Instrument"}
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              C2–C7 (5 octaves) &middot; {totalSteps} steps &middot; {notes.length} note(s)
+              &middot; Drag note to resize, click to remove
+            </p>
+          </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <div className="flex flex-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
@@ -314,11 +409,72 @@ export function PianoRoll() {
           >
             Clear Notes
           </button>
+
+          <button
+            type="button"
+            onClick={() => setIsExpanded((prev) => !prev)}
+            aria-pressed={isExpanded}
+            title={isExpanded ? "Exit Full Screen (Esc)" : "Expand Piano Roll to Full Screen"}
+            style={
+              isExpanded
+                ? {
+                    borderColor: "var(--accent-primary)",
+                    color: "var(--accent-primary)",
+                  }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
+              isExpanded
+                ? "bg-[var(--bg-surface-elevated)]"
+                : "border-[var(--border-strong)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+            }`}
+          >
+            {isExpanded ? (
+              <>
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-3.5 w-3.5 fill-none stroke-current"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                  <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                  <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                  <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+                </svg>
+                <span>Exit Full Screen</span>
+              </>
+            ) : (
+              <>
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-3.5 w-3.5 fill-none stroke-current"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M15 3h6v6" />
+                  <path d="M9 21H3v-6" />
+                  <path d="M21 3l-7 7" />
+                  <path d="M3 21l7-7" />
+                </svg>
+                <span>Expand</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Scrollable 2-Octave Piano Grid */}
-      <div className="daw-scroll max-h-80 w-full overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)]">
+      {/* Scrollable 5-Octave Piano Grid (C2–C7, 61 rows) */}
+      <div
+        ref={scrollContainerRef}
+        className={`daw-scroll w-full overflow-x-auto overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--grid-cell)] ${
+          isExpanded ? "min-h-0 flex-1" : "max-h-80"
+        }`}
+      >
         <div style={{ minWidth: `max(100%, ${64 + totalSteps * 36}px)` }} className="w-full">
           {/* Step Column Header */}
           <div
@@ -357,8 +513,8 @@ export function PianoRoll() {
             })}
           </div>
 
-          {/* Pitch Rows (C2–C4 for bass, C3–B4 for other melodic instruments) */}
-          {pitchRows.map((row) => {
+          {/* Pitch Rows (C7 down to C2 — 61 semitones) */}
+          {PIANO_ROLL_ROWS.map((row) => {
             const inScale = isInScale(row.pitchClass, row.isBlackKey);
             const isRoot = isRootPitch(row.pitchClass);
 
@@ -419,17 +575,15 @@ export function PianoRoll() {
 
                   const cellBackgroundColor = activeNote
                     ? selectedChannel?.color
-                    : ghostNote
-                      ? ghostNote.ghostColor
-                      : isPlayhead
-                        ? "var(--grid-playhead)"
-                        : isRoot
-                          ? "var(--grid-key-root)"
-                          : inScale
-                            ? isBeatStart
-                              ? "var(--grid-cell-alt)"
-                              : "var(--grid-key-in-scale)"
-                            : "var(--grid-key-out-scale)";
+                    : isPlayhead
+                      ? "var(--grid-playhead)"
+                      : isRoot
+                        ? "var(--grid-key-root)"
+                        : inScale
+                          ? isBeatStart
+                            ? "var(--grid-cell-alt)"
+                            : "var(--grid-key-in-scale)"
+                          : "var(--grid-key-out-scale)";
 
                   return (
                     <button
@@ -452,9 +606,9 @@ export function PianoRoll() {
                       }
                       style={{
                         backgroundColor: cellBackgroundColor,
-                        opacity: activeNote ? 0.96 : ghostNote ? 0.32 : undefined,
+                        opacity: activeNote ? 0.96 : undefined,
                       }}
-                      className={`h-6 text-[9px] font-bold transition ${
+                      className={`relative h-6 text-[9px] font-bold transition ${
                         activeNote
                           ? [
                               "cursor-ew-resize text-slate-950 shadow-sm",
@@ -463,16 +617,24 @@ export function PianoRoll() {
                                 ? "rounded-r-sm border-r border-black/30"
                                 : "border-r border-black/15",
                             ].join(" ")
-                          : ghostNote
-                            ? "pointer-events-none border-r border-black/25 text-slate-950"
-                            : [
-                                isBeatStart
-                                  ? "border-r border-[var(--border-subtle)] border-l border-l-[var(--border-strong)]"
-                                  : "border-r border-[var(--border-subtle)]",
-                                "hover:brightness-110",
-                              ].join(" ")
+                          : [
+                              isBeatStart
+                                ? "border-r border-[var(--border-subtle)] border-l border-l-[var(--border-strong)]"
+                                : "border-r border-[var(--border-subtle)]",
+                              "hover:brightness-110",
+                            ].join(" ")
                       }`}
                     >
+                      {!activeNote && ghostNote ? (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            backgroundColor: ghostNote.ghostColor,
+                            opacity: 0.24,
+                          }}
+                          className="pointer-events-none absolute inset-0"
+                        />
+                      ) : null}
                       {isNoteStart ? row.label : null}
                     </button>
                   );
@@ -483,5 +645,6 @@ export function PianoRoll() {
         </div>
       </div>
     </section>
+    </>
   );
 }

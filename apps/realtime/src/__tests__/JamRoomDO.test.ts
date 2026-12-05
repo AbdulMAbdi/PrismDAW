@@ -232,5 +232,30 @@ describe("JamRoomDO realtime synchronization (Day 6)", () => {
             expect(volumeFrame.channelId).toBe("kick");
             expect(volumeFrame.volume).toBe(1);
         }
+
+        // Verify NOTE_UPSERT accepts full C2–C7 (36..96) range without clamping to 48..71
+        clientB.sent.length = 0;
+        await roomDO.webSocketMessage(
+            clientA.serverSocket,
+            JSON.stringify({
+                type: "NOTE_UPSERT",
+                patternId: "pat-1",
+                channelId: "piano",
+                note: {
+                    id: "note-high-c7",
+                    midi: 96,
+                    startStep: 0,
+                    durationSteps: 2,
+                    velocity: 0.85,
+                },
+            } satisfies ClientMessage),
+        );
+
+        expect(clientB.sent).toHaveLength(1);
+        const noteFrame = JSON.parse(clientB.sent[0]!) as ServerMessage;
+        expect(noteFrame.type).toBe("NOTE_UPSERT");
+        if (noteFrame.type === "NOTE_UPSERT") {
+            expect(noteFrame.note.midi).toBe(96);
+        }
     });
 });

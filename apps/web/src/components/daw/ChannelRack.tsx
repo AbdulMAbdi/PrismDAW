@@ -4,6 +4,8 @@ import { useState } from "react";
 import {
   INSTRUMENT_CATALOG,
   isMelodicChannel,
+  PIANO_ROLL_MAX_MIDI,
+  PIANO_ROLL_MIN_MIDI,
   resolveChannelPatternVolume,
 } from "@prismdaw/shared";
 import type { Channel } from "@prismdaw/shared";
@@ -12,8 +14,8 @@ import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
 import { useJamStore } from "@/store/useJamStore";
 
-const MINI_PREVIEW_MIN_MIDI = 48; // C3
-const MINI_PREVIEW_MAX_MIDI = 71; // B4
+const MINI_PREVIEW_MIN_MIDI = PIANO_ROLL_MIN_MIDI;
+const MINI_PREVIEW_MAX_MIDI = PIANO_ROLL_MAX_MIDI;
 const MAX_CHANNELS = 16;
 
 export function ChannelRack() {

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  clampPianoMidi,
   createDefaultReverbByChannel,
   createDefaultRoomSnapshot,
   createDefaultVolumeByChannel,
@@ -729,6 +730,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       const resolvedNote: PianoNote = {
         ...note,
         id: note.id ?? createNoteId(),
+        midi: clampPianoMidi(note.midi),
       };
       const existingNotes = pattern.notesByChannel[channelId] ?? [];
       const alreadyExists = existingNotes.some((n) => n.id === resolvedNote.id);
@@ -1175,8 +1177,12 @@ export const useJamStore = create<JamStoreState>((set) => ({
         case "NOTE_UPSERT": {
           const pattern = state.patterns[message.patternId];
           if (!pattern) return { lastAppliedSeq: message.seq };
+          const normalizedNote: PianoNote = {
+            ...message.note,
+            midi: clampPianoMidi(message.note.midi),
+          };
           const existing = pattern.notesByChannel[message.channelId] ?? [];
-          const hasNote = existing.some((n) => n.id === message.note.id);
+          const hasNote = existing.some((n) => n.id === normalizedNote.id);
           return {
             lastAppliedSeq: message.seq,
             patterns: {
@@ -1186,8 +1192,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
                 notesByChannel: {
                   ...pattern.notesByChannel,
                   [message.channelId]: hasNote
-                    ? existing.map((n) => (n.id === message.note.id ? message.note : n))
-                    : [...existing, message.note],
+                    ? existing.map((n) => (n.id === normalizedNote.id ? normalizedNote : n))
+                    : [...existing, normalizedNote],
                 },
               },
             },

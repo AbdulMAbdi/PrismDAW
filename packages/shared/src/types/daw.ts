@@ -103,9 +103,9 @@ export interface Channel {
 
 export interface PianoNote {
   id: string;
-  midi: number; // 48 (C3) to 71 (B4)
-  startStep: number; // 0..15
-  durationSteps: number; // 1..16
+  midi: number; // 36 (C2) to 96 (C7)
+  startStep: number;
+  durationSteps: number;
   velocity: number; // 0..1
 }
 
