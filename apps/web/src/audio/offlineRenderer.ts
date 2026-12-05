@@ -11,7 +11,7 @@ import { encodePcmToWav } from "./wavEncoder";
 
 const DEFAULT_TAIL_SECONDS = 2.5;
 const PERCUSSION_CHANNELS = new Set(["kick", "snare", "hihat", "percussion"]);
-const MELODIC_CHANNELS = new Set(["synth", "piano", "guitar", "bass"]);
+const MELODIC_CHANNELS = new Set(["synth", "piano", "guitar", "bass", "melodic"]);
 
 function secondsPerSixteenth(bpm: number): number {
   const safeBpm = Number.isFinite(bpm) ? Math.max(40, Math.min(240, bpm)) : 120;
@@ -88,6 +88,16 @@ function scheduleMelodicNote(
     case "bass":
       engine.triggerBass(
         channel.instrumentId ?? "sub-bass",
+        timeSec,
+        freqHz,
+        baseDuration,
+        gain,
+        reverbSend,
+      );
+      break;
+    case "melodic":
+      engine.triggerMelodic(
+        channel.instrumentId ?? channel.id,
         timeSec,
         freqHz,
         baseDuration,

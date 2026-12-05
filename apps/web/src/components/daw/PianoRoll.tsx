@@ -143,6 +143,15 @@ export function PianoRoll() {
         0.9 * vol,
         rev,
       );
+    } else if (selectedChannel.kind === "melodic") {
+      synth.triggerMelodic(
+        selectedChannel.instrumentId ?? selectedChannel.id,
+        now,
+        freqHz,
+        0.4,
+        0.85 * vol,
+        rev,
+      );
     } else {
       synth.triggerSynthNote(now, freqHz, 0.35, 0.8 * vol, rev);
     }

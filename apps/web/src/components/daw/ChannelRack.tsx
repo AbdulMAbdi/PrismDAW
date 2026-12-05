@@ -79,6 +79,8 @@ export function ChannelRack() {
     else if (channel.kind === "bass") {
       const c2Hz = midiToFrequency(36);
       synth.triggerBass(channel.instrumentId ?? "sub-bass", now, c2Hz, 0.5, 0.9 * vol, rev);
+    } else if (channel.kind === "melodic") {
+      synth.triggerMelodic(channel.instrumentId ?? channel.id, now, c4Hz, 0.45, 0.85 * vol, rev);
     } else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
   };
 

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { SynthEngine, midiToFrequency, createReverbImpulseResponse } from "../synthEngine";
-import type { BassInstrumentId, PercussionInstrumentId, SongClip } from "@prismdaw/shared";
+import type {
+  BassInstrumentId,
+  MelodicInstrumentId,
+  PercussionInstrumentId,
+  SongClip,
+} from "@prismdaw/shared";
 
 function resolveSongStep(clips: SongClip[], songStepCounter: number, loopEnabled: boolean) {
   const currentBar = Math.floor(songStepCounter / 16);
@@ -402,6 +407,101 @@ describe("SynthEngine melodic voices", () => {
     expect(safeCtx.createBufferSource.mock.calls.length).toBe(sourcesBeforeZero);
     expect(() => {
       safeEngine.triggerPercussion("cowbell", Number.NaN, Number.NaN, Number.NaN);
+    }).not.toThrow();
+  });
+
+  it("dispatches all 8 melodic presets with valid finite AudioParam schedules and reverb routing", () => {
+    const melodicIds: readonly MelodicInstrumentId[] = [
+      "electric-piano",
+      "clavinet",
+      "organ",
+      "clean-guitar",
+      "muted-guitar",
+      "poly-pad",
+      "synth-lead",
+      "arp-pluck",
+    ];
+
+    for (const melodicId of melodicIds) {
+      const mockCtx = createMockAudioContext();
+      const paramEvents: Array<{ method: string; value: number; time: number }> = [];
+
+      const recordParam = () => ({
+        value: 0,
+        setValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "setValueAtTime", value: v, time: t });
+        }),
+        linearRampToValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "linearRampToValueAtTime", value: v, time: t });
+        }),
+        exponentialRampToValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "exponentialRampToValueAtTime", value: v, time: t });
+        }),
+      });
+
+      mockCtx.createGain.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        gain: recordParam(),
+      }));
+      mockCtx.createOscillator.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        type: "triangle",
+        frequency: recordParam(),
+        detune: recordParam(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      }));
+      mockCtx.createBiquadFilter.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        type: "lowpass",
+        frequency: recordParam(),
+        Q: recordParam(),
+      }));
+
+      const engine = new SynthEngine(mockCtx as unknown as BaseAudioContext);
+      const oscBefore = mockCtx.createOscillator.mock.calls.length;
+      const sourcesBefore = mockCtx.createBufferSource.mock.calls.length;
+
+      // Dry trigger
+      engine.triggerMelodic(melodicId, 0.15, midiToFrequency(60), 0.5, 0.85, 0);
+      // Wet multi-note chord (C major triad) + fast 16th-note sequence
+      for (const midi of [60, 64, 67]) {
+        engine.triggerMelodic(melodicId, 0.9, midiToFrequency(midi), 0.4, 0.75, 0.35);
+      }
+      engine.triggerMelodic(melodicId, 1.4, midiToFrequency(72), 0.08, 0.9, 0.2);
+
+      const oscCreated = mockCtx.createOscillator.mock.calls.length - oscBefore;
+      const sourcesCreated = mockCtx.createBufferSource.mock.calls.length - sourcesBefore;
+      expect(oscCreated + sourcesCreated).toBeGreaterThan(0);
+      expect(paramEvents.length).toBeGreaterThan(0);
+
+      for (const evt of paramEvents) {
+        expect(Number.isFinite(evt.value)).toBe(true);
+        expect(Number.isFinite(evt.time)).toBe(true);
+        if (evt.method === "exponentialRampToValueAtTime") {
+          expect(evt.value).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // Zero velocity and non-finite inputs should not throw
+    const safeCtx = createMockAudioContext();
+    const safeEngine = new SynthEngine(safeCtx as unknown as BaseAudioContext);
+    const oscBeforeZero = safeCtx.createOscillator.mock.calls.length;
+    safeEngine.triggerMelodic("electric-piano", 0, 261.63, 0.4, 0, 0.2);
+    expect(safeCtx.createOscillator.mock.calls.length).toBe(oscBeforeZero);
+    expect(() => {
+      safeEngine.triggerMelodic(
+        "poly-pad",
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+      );
     }).not.toThrow();
   });
 });

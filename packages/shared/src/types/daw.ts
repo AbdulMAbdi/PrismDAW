@@ -8,7 +8,8 @@ export type ChannelKind =
   | "synth"
   | "piano"
   | "guitar"
-  | "bass";
+  | "bass"
+  | "melodic";
 
 export type InstrumentCategory = "percussion" | "melodic";
 
@@ -21,6 +22,16 @@ export type PercussionInstrumentId =
   | "tom-high"
   | "cowbell"
   | "shaker";
+
+export type MelodicInstrumentId =
+  | "electric-piano"
+  | "clavinet"
+  | "organ"
+  | "clean-guitar"
+  | "muted-guitar"
+  | "poly-pad"
+  | "synth-lead"
+  | "arp-pluck";
 
 export type BassInstrumentId =
   | "sub-bass"
@@ -39,6 +50,7 @@ export type InstrumentId =
   | "piano"
   | "guitar"
   | PercussionInstrumentId
+  | MelodicInstrumentId
   | BassInstrumentId
   | (string & {});
 

@@ -135,6 +135,15 @@ function schedulePatternAtStep(
                     note.velocity * channelVolume,
                     reverbSend,
                 );
+            } else if (channel.kind === "melodic") {
+                synthEngine.triggerMelodic(
+                    channel.instrumentId ?? channel.id,
+                    playTime,
+                    freqHz,
+                    durationSec,
+                    note.velocity * channelVolume,
+                    reverbSend,
+                );
             } else if (channel.kind === "synth") {
                 synthEngine.triggerSynthNote(
                     playTime,

@@ -10,6 +10,8 @@ export function getChannelSortRank(channel: Channel): number {
     if (canonicalIdx >= 0) return canonicalIdx;
     // Group added percussion channels right after canonical drums (kick/snare/hihat)
     if (channel.kind === "percussion") return 2.5;
+    // Group added melodic channels right after canonical melodic instruments (synth/piano/guitar)
+    if (channel.kind === "melodic") return 5.5;
     // Place added bass channels right after the canonical sub-bass slot
     if (channel.kind === "bass") return DEFAULT_CHANNEL_ORDER.length;
     return Number.MAX_SAFE_INTEGER;

@@ -27,6 +27,14 @@ export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "synth", label: "Prism Lead", kind: "synth", category: "melodic", defaultColor: "#a78bfa" },
     { id: "piano", label: "Prism Keys", kind: "piano", category: "melodic", defaultColor: "#38bdf8" },
     { id: "guitar", label: "Nylon Pluck", kind: "guitar", category: "melodic", defaultColor: "#fb923c" },
+    { id: "electric-piano", label: "Electric Piano", kind: "melodic", category: "melodic", defaultColor: "#7dd3fc" },
+    { id: "clavinet", label: "Clavinet", kind: "melodic", category: "melodic", defaultColor: "#fbbf24" },
+    { id: "organ", label: "Drawbar Organ", kind: "melodic", category: "melodic", defaultColor: "#c084fc" },
+    { id: "clean-guitar", label: "Clean Guitar", kind: "melodic", category: "melodic", defaultColor: "#fdba74" },
+    { id: "muted-guitar", label: "Muted Guitar", kind: "melodic", category: "melodic", defaultColor: "#d97706" },
+    { id: "poly-pad", label: "Poly Pad", kind: "melodic", category: "melodic", defaultColor: "#818cf8" },
+    { id: "synth-lead", label: "Synth Lead", kind: "melodic", category: "melodic", defaultColor: "#e879f9" },
+    { id: "arp-pluck", label: "Arp Pluck", kind: "melodic", category: "melodic", defaultColor: "#22d3ee" },
     { id: "sub-bass", label: "Sub Bass", kind: "bass", category: "melodic", defaultColor: "#10b981" },
     { id: "acid-bass", label: "Acid Bass", kind: "bass", category: "melodic", defaultColor: "#84cc16" },
     { id: "reese-bass", label: "Reese Bass", kind: "bass", category: "melodic", defaultColor: "#6366f1" },
@@ -53,7 +61,8 @@ export function isMelodicChannel(channel: Pick<Channel, "kind"> | undefined): bo
         channel.kind === "piano" ||
         channel.kind === "guitar" ||
         channel.kind === "synth" ||
-        channel.kind === "bass"
+        channel.kind === "bass" ||
+        channel.kind === "melodic"
     );
 }
 

@@ -424,5 +424,45 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       expect(nextPat?.reverbByChannel[clapChannel!.id]).toBe(0);
       expect(nextPat?.volumeByChannel?.[clapChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
     });
+
+    it("registers all 8 expanded melodic presets under kind='melodic' and initializes notes, reverb=0, and volume=0.75", () => {
+      const expectedMelodicIds = [
+        "electric-piano",
+        "clavinet",
+        "organ",
+        "clean-guitar",
+        "muted-guitar",
+        "poly-pad",
+        "synth-lead",
+        "arp-pluck",
+      ];
+      for (const id of expectedMelodicIds) {
+        const preset = INSTRUMENT_CATALOG.find((p) => p.id === id);
+        expect(preset).toBeDefined();
+        expect(preset?.kind).toBe("melodic");
+        expect(preset?.category).toBe("melodic");
+      }
+
+      useJamStore.getState().addChannel("electric-piano");
+      const epChannel = Object.values(useJamStore.getState().channels).find(
+        (ch) => ch.instrumentId === "electric-piano",
+      );
+      expect(epChannel).toBeDefined();
+      expect(epChannel?.kind).toBe("melodic");
+      expect(isMelodicChannel(epChannel)).toBe(true);
+      expect(isPercussionChannel(epChannel)).toBe(false);
+
+      const pat1 = useJamStore.getState().patterns["pat-1"];
+      expect(pat1?.notesByChannel[epChannel!.id]).toEqual([]);
+      expect(pat1?.reverbByChannel[epChannel!.id]).toBe(0);
+      expect(pat1?.volumeByChannel?.[epChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
+
+      useJamStore.getState().createPattern("Melodic Pattern");
+      const nextPatId = useJamStore.getState().transport.activePatternId!;
+      const nextPat = useJamStore.getState().patterns[nextPatId];
+      expect(nextPat?.notesByChannel[epChannel!.id]).toEqual([]);
+      expect(nextPat?.reverbByChannel[epChannel!.id]).toBe(0);
+      expect(nextPat?.volumeByChannel?.[epChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
+    });
   });
 });
