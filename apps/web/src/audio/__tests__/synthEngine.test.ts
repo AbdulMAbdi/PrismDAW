@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SynthEngine, midiToFrequency, createReverbImpulseResponse } from "../synthEngine";
-import type { SongClip } from "@prismdaw/shared";
+import type { BassInstrumentId, SongClip } from "@prismdaw/shared";
 
 function resolveSongStep(clips: SongClip[], songStepCounter: number, loopEnabled: boolean) {
   const currentBar = Math.floor(songStepCounter / 16);
@@ -71,6 +71,15 @@ function createMockAudioContext() {
       type: "lowpass",
       frequency: createParam(),
       Q: createParam(),
+    })),
+    createWaveShaper: vi.fn(() => ({
+      ...createNode(),
+      curve: null as Float32Array | null,
+      oversample: "none" as OverSampleType,
+    })),
+    createConvolver: vi.fn(() => ({
+      ...createNode(),
+      buffer: null as AudioBuffer | null,
     })),
     createBuffer: vi.fn((_channels: number, length: number) => ({
       getChannelData: () => new Float32Array(length),
@@ -219,6 +228,94 @@ describe("SynthEngine melodic voices", () => {
     engine.triggerGuitar(0.9, 330, 0.6, 0.85);
     expect(mockCtx.createBuffer).toHaveBeenCalledTimes(initialBufferCalls + 2);
     expect(mockCtx.createBufferSource).toHaveBeenCalledTimes(3);
+  });
+
+  it("dispatches all 7 bass recipes with valid finite AudioParam schedules and reverb routing", () => {
+    const bassIds: readonly BassInstrumentId[] = [
+      "sub-bass",
+      "acid-bass",
+      "reese-bass",
+      "pluck-bass",
+      "fm-bass",
+      "analog-bass",
+      "dub-bass",
+    ];
+
+    for (const bassId of bassIds) {
+      const mockCtx = createMockAudioContext();
+      const paramEvents: Array<{ method: string; value: number; time: number }> = [];
+
+      const recordParam = () => ({
+        value: 0,
+        setValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "setValueAtTime", value: v, time: t });
+        }),
+        linearRampToValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "linearRampToValueAtTime", value: v, time: t });
+        }),
+        exponentialRampToValueAtTime: vi.fn((v: number, t: number) => {
+          paramEvents.push({ method: "exponentialRampToValueAtTime", value: v, time: t });
+        }),
+      });
+
+      mockCtx.createGain.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        gain: recordParam(),
+      }));
+      mockCtx.createOscillator.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        type: "sine",
+        frequency: recordParam(),
+        detune: recordParam(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      }));
+      mockCtx.createBiquadFilter.mockImplementation(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        type: "lowpass",
+        frequency: recordParam(),
+        Q: recordParam(),
+      }));
+
+      const engine = new SynthEngine(mockCtx as unknown as BaseAudioContext);
+      const oscBefore = mockCtx.createOscillator.mock.calls.length;
+
+      // Dry trigger
+      engine.triggerBass(bassId, 0.25, midiToFrequency(36), 0.5, 0.85, 0);
+      // Wet trigger with reverb send
+      engine.triggerBass(bassId, 1.0, midiToFrequency(43), 0.35, 0.75, 0.4);
+
+      expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(oscBefore);
+      expect(paramEvents.length).toBeGreaterThan(0);
+
+      for (const evt of paramEvents) {
+        expect(Number.isFinite(evt.value)).toBe(true);
+        expect(Number.isFinite(evt.time)).toBe(true);
+        if (evt.method === "exponentialRampToValueAtTime") {
+          expect(evt.value).toBeGreaterThan(0);
+        }
+      }
+
+      if (bassId === "sub-bass") {
+        expect(mockCtx.createWaveShaper).toHaveBeenCalledTimes(2);
+      }
+    }
+  });
+
+  it("handles zero velocity and non-finite inputs safely in triggerBass", () => {
+    const mockCtx = createMockAudioContext();
+    const engine = new SynthEngine(mockCtx as unknown as BaseAudioContext);
+
+    const oscBeforeZero = mockCtx.createOscillator.mock.calls.length;
+    engine.triggerBass("sub-bass", 0, 55, 0.4, 0, 0.2);
+    expect(mockCtx.createOscillator.mock.calls.length).toBe(oscBeforeZero);
+
+    expect(() => {
+      engine.triggerBass("acid-bass", Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+    }).not.toThrow();
   });
 });
 

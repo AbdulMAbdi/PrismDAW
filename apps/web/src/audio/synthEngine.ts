@@ -282,8 +282,8 @@ export class SynthEngine {
   }
 
   /**
-   * Dispatches melodic bass notes by catalog `instrumentId` against `BaseAudioContext`.
-   * Uses a temporary click-free sine fallback until each individual bass DSP recipe is built.
+   * Dispatches melodic bass notes by catalog `instrumentId` against `BaseAudioContext`,
+   * with a click-free sine fallback for unknown custom IDs.
    */
   triggerBass(
     instrumentId: InstrumentId,
@@ -293,39 +293,516 @@ export class SynthEngine {
     velocity = 0.85,
     reverbSend = 0,
   ): void {
+    const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
+    const safeFreq = Number.isFinite(freqHz) ? Math.max(20, freqHz) : 65.41;
+    const safeDuration = Number.isFinite(durationSec) ? Math.max(0.04, durationSec) : 0.4;
+    const safeVelocity = Number.isFinite(velocity) ? Math.max(0, Math.min(1, velocity)) : 0.85;
+    const safeReverb = Number.isFinite(reverbSend) ? Math.max(0, Math.min(1, reverbSend)) : 0;
+
+    if (safeVelocity <= 0) return;
+
     switch (instrumentId) {
       case "sub-bass":
-        // TODO(dsp): pure sine sub + subtle 2nd harmonic warmth / soft saturation + tight click-free sub envelope
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerSubBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "acid-bass":
-        // TODO(dsp): TB-303 style saw/square oscillator + resonant lowpass filter envelope with accent/decay
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerAcidBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "reese-bass":
-        // TODO(dsp): dual detuned sawtooth oscillators + warm lowpass filter + subtle chorus/phase movement
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerReeseBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "pluck-bass":
-        // TODO(dsp): snappy lowpass filter decay pluck with woody attack transient
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerPluckBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "fm-bass":
-        // TODO(dsp): 2-op FM bass (modulator ratio 1:1 or 2:1) with fast mod-index decay for metallic punch
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerFmBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "analog-bass":
-        // TODO(dsp): classic Moog-style dual-oscillator saw+sub with warm lowpass filter envelope
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerAnalogBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       case "dub-bass":
-        // TODO(dsp): deep filtered triangle/sine with soft sub-octave weight and warm lowpass
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerDubBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       default:
-        this.triggerBassSineFallback(time, freqHz, durationSec, velocity, reverbSend);
+        this.triggerBassSineFallback(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
     }
+  }
+
+  private triggerDubBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(28, Math.min(freqHz, 800));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.06, durationSec);
+    const attackSec = 0.012;
+    const releaseSec = 0.12;
+
+    const sustainEnd = time + Math.max(attackSec + 0.02, safeDuration);
+    const stopTime = sustainEnd + releaseSec;
+    const filterDecayEnd = time + Math.max(attackSec + 0.03, safeDuration * 0.8);
+
+    // 1. Warm triangle main body
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = "triangle";
+    bodyOsc.frequency.setValueAtTime(safeFreq, time);
+
+    const bodyGain = this.ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.6, time);
+
+    // 2. Deep sub-octave sine (-1 octave) for heavy dub low end
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = "sine";
+    subOsc.frequency.setValueAtTime(Math.max(20, safeFreq * 0.5), time);
+
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.55 * safeVel, time);
+
+    // 3. Gentle lowpass filter for round, non-harsh dub warmth
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+
+    const peakCutoff = Math.min(2400, Math.max(220, safeFreq * (2.2 + safeVel * 2.4)));
+    const restCutoff = Math.min(peakCutoff * 0.65, Math.max(95, safeFreq * 1.15));
+
+    filter.Q.setValueAtTime(1.2 + safeVel * 1.2, time);
+    filter.frequency.setValueAtTime(peakCutoff, time);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(45, restCutoff), filterDecayEnd);
+
+    // 4. Click-free amplitude envelope with smooth release
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.82);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    bodyOsc.connect(bodyGain);
+    subOsc.connect(subGain);
+
+    bodyGain.connect(filter);
+    subGain.connect(filter);
+
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    bodyOsc.start(time);
+    subOsc.start(time);
+    bodyOsc.stop(stopTime + 0.01);
+    subOsc.stop(stopTime + 0.01);
+  }
+
+  private triggerAnalogBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(28, Math.min(freqHz, 900));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.05, durationSec);
+    const attackSec = 0.006;
+    const releaseSec = 0.08;
+
+    const sustainEnd = time + Math.max(attackSec + 0.015, safeDuration);
+    const stopTime = sustainEnd + releaseSec;
+    const filterDecayEnd = time + Math.max(attackSec + 0.02, Math.min(safeDuration, 0.25));
+
+    // 1. Primary sawtooth oscillator with subtle analog pitch drift
+    const sawOsc = this.ctx.createOscillator();
+    sawOsc.type = "sawtooth";
+    sawOsc.frequency.setValueAtTime(safeFreq, time);
+    sawOsc.detune.setValueAtTime(4, time);
+
+    const sawGain = this.ctx.createGain();
+    sawGain.gain.setValueAtTime(0.65, time);
+
+    // 2. Sub-octave triangle oscillator (-1 octave) for warm low-end foundation
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = "triangle";
+    subOsc.frequency.setValueAtTime(Math.max(20, safeFreq * 0.5), time);
+
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.45 * safeVel, time);
+
+    // 3. Warm lowpass filter with classic analog envelope sweep
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+
+    const peakCutoff = Math.min(5500, Math.max(320, safeFreq * (3.2 + safeVel * 4.2)));
+    const sustainCutoff = Math.min(peakCutoff * 0.7, Math.max(110, safeFreq * 1.5));
+    const resonanceQ = 2.5 + safeVel * 3.0;
+
+    filter.Q.setValueAtTime(resonanceQ, time);
+    filter.frequency.setValueAtTime(Math.max(70, sustainCutoff), time);
+    filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(45, sustainCutoff), filterDecayEnd);
+
+    // 4. Click-free amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.78);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    sawOsc.connect(sawGain);
+    subOsc.connect(subGain);
+
+    sawGain.connect(filter);
+    subGain.connect(filter);
+
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    sawOsc.start(time);
+    subOsc.start(time);
+    sawOsc.stop(stopTime + 0.01);
+    subOsc.stop(stopTime + 0.01);
+  }
+
+  private triggerFmBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(24, Math.min(freqHz, 1000));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.05, durationSec);
+    const attackSec = 0.004;
+    const modDecaySec = Math.min(safeDuration, 0.14);
+    const releaseSec = 0.06;
+
+    const sustainEnd = time + Math.max(attackSec + 0.015, safeDuration);
+    const modDecayEnd = time + Math.max(attackSec + 0.015, modDecaySec);
+    const stopTime = sustainEnd + releaseSec;
+
+    // 2:1 harmonic ratio gives classic punchy FM bass presence
+    const modRatio = 2;
+    const modFreq = safeFreq * modRatio;
+
+    // 1. Modulator oscillator driving carrier frequency deviation (in Hz)
+    const modulator = this.ctx.createOscillator();
+    modulator.type = "sine";
+    modulator.frequency.setValueAtTime(modFreq, time);
+
+    const modIndexGain = this.ctx.createGain();
+    // Peak deviation scales with frequency and velocity for crisp transient bite
+    const peakDeviationHz = safeFreq * (1.4 + safeVel * 2.6);
+    const restDeviationHz = Math.max(0.5, safeFreq * 0.12 * safeVel);
+
+    modIndexGain.gain.setValueAtTime(0.0001, time);
+    modIndexGain.gain.linearRampToValueAtTime(peakDeviationHz, time + attackSec);
+    modIndexGain.gain.exponentialRampToValueAtTime(restDeviationHz, modDecayEnd);
+    modIndexGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    // 2. Carrier oscillator
+    const carrier = this.ctx.createOscillator();
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(safeFreq, time);
+
+    modulator.connect(modIndexGain);
+    modIndexGain.connect(carrier.frequency);
+
+    // 3. Gentle lowpass filter to keep upper sidebands clean
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(Math.min(6000, Math.max(500, safeFreq * 10)), time);
+    filter.Q.setValueAtTime(1.1, time);
+
+    // 4. Click-free amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.8);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    carrier.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    modulator.start(time);
+    carrier.start(time);
+    modulator.stop(stopTime + 0.01);
+    carrier.stop(stopTime + 0.01);
+  }
+
+  private triggerPluckBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(24, Math.min(freqHz, 1000));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.04, durationSec);
+    const attackSec = 0.003;
+    const pluckDecaySec = Math.min(safeDuration, 0.16);
+    const releaseSec = 0.045;
+
+    const decayEnd = time + Math.max(attackSec + 0.015, pluckDecaySec);
+    const stopTime = decayEnd + releaseSec;
+
+    // 1. Main body oscillator (triangle has a warm, woody fundamental + odd harmonics)
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = "triangle";
+    bodyOsc.frequency.setValueAtTime(safeFreq, time);
+
+    // 2. Subtle harmonic overtone layer for crisp pluck definition
+    const overtoneOsc = this.ctx.createOscillator();
+    overtoneOsc.type = "sawtooth";
+    overtoneOsc.frequency.setValueAtTime(safeFreq * 2, time);
+
+    const overtoneGain = this.ctx.createGain();
+    const overtonePeak = 0.25 * safeVel;
+    overtoneGain.gain.setValueAtTime(0.0001, time);
+    overtoneGain.gain.linearRampToValueAtTime(overtonePeak, time + attackSec);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, decayEnd);
+
+    // 3. Snappy lowpass filter envelope
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    const peakCutoff = Math.min(7000, Math.max(350, safeFreq * (4.5 + safeVel * 5.0)));
+    const restCutoff = Math.min(peakCutoff * 0.5, Math.max(120, safeFreq * 1.5));
+
+    filter.Q.setValueAtTime(2.2 + safeVel * 2.5, time);
+    filter.frequency.setValueAtTime(Math.max(80, restCutoff), time);
+    filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(45, restCutoff), decayEnd);
+
+    // 4. Tight amplitude envelope with click-free attack and release
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.8);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    bodyOsc.connect(filter);
+    overtoneOsc.connect(overtoneGain);
+    overtoneGain.connect(filter);
+
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    bodyOsc.start(time);
+    overtoneOsc.start(time);
+    bodyOsc.stop(stopTime + 0.01);
+    overtoneOsc.stop(stopTime + 0.01);
+  }
+
+  private triggerReeseBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(24, Math.min(freqHz, 800));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.06, durationSec);
+    const attackSec = 0.008;
+    const releaseSec = 0.12;
+
+    const sustainEnd = time + Math.max(attackSec + 0.02, safeDuration);
+    const stopTime = sustainEnd + releaseSec;
+
+    // Detune spread in cents creates natural phase beating/movement
+    const detuneSpreadCents = 8 + safeVel * 5; // ~8.5 to 13 cents each side
+
+    const oscA = this.ctx.createOscillator();
+    oscA.type = "sawtooth";
+    oscA.frequency.setValueAtTime(safeFreq, time);
+    oscA.detune.setValueAtTime(-detuneSpreadCents, time);
+
+    const oscB = this.ctx.createOscillator();
+    oscB.type = "sawtooth";
+    oscB.frequency.setValueAtTime(safeFreq, time);
+    oscB.detune.setValueAtTime(detuneSpreadCents, time);
+
+    // Balance two oscillators so summed gain stays controlled
+    const oscMixGain = this.ctx.createGain();
+    oscMixGain.gain.setValueAtTime(0.55, time);
+
+    // Warm lowpass filter to shape detuned harmonics without harshness
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    const peakCutoff = Math.min(4200, Math.max(280, safeFreq * (2.6 + safeVel * 3.2)));
+    const restCutoff = Math.min(peakCutoff * 0.7, Math.max(120, safeFreq * 1.35));
+    const filterEnd = time + Math.max(attackSec + 0.03, safeDuration * 0.85);
+
+    filter.Q.setValueAtTime(1.8 + safeVel * 1.4, time);
+    filter.frequency.setValueAtTime(peakCutoff, time);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(50, restCutoff), filterEnd);
+
+    // Click-free amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.78);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    oscA.connect(oscMixGain);
+    oscB.connect(oscMixGain);
+    oscMixGain.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    oscA.start(time);
+    oscB.start(time);
+    oscA.stop(stopTime + 0.01);
+    oscB.stop(stopTime + 0.01);
+  }
+
+  private triggerAcidBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(24, Math.min(freqHz, 1000));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.05, durationSec);
+    const attackSec = 0.005;
+    const releaseSec = 0.06;
+
+    const sustainEnd = time + Math.max(attackSec + 0.01, safeDuration);
+    const stopTime = sustainEnd + releaseSec;
+
+    // 1. Harmonically rich sawtooth source for filter sweep squelch
+    const osc = this.ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(safeFreq, time);
+
+    // 2. Resonant lowpass filter with fast cutoff decay ("accent" scales with velocity)
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+
+    const maxCutoff = Math.min(8000, Math.max(400, safeFreq * (3.5 + safeVel * 5.5)));
+    const restCutoff = Math.min(maxCutoff * 0.65, Math.max(110, safeFreq * 1.4));
+    const filterDecayEnd = time + Math.min(safeDuration + 0.04, 0.22);
+    const resonanceQ = 5.5 + safeVel * 7.5;
+
+    filter.Q.setValueAtTime(resonanceQ, time);
+    filter.frequency.setValueAtTime(Math.max(60, restCutoff), time);
+    filter.frequency.linearRampToValueAtTime(maxCutoff, time + attackSec);
+    filter.frequency.exponentialRampToValueAtTime(
+      Math.max(40, restCutoff),
+      Math.max(time + attackSec + 0.02, filterDecayEnd),
+    );
+
+    // 3. Click-free amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.72);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    osc.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    osc.start(time);
+    osc.stop(stopTime + 0.01);
+  }
+
+  private createSoftSaturationCurve(
+    drive = 2.0,
+    samples = 256,
+  ): Float32Array<ArrayBuffer> {
+    const buffer = new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT);
+    const curve = new Float32Array(buffer);
+    const norm = Math.tanh(drive);
+
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / samples - 1;
+      curve[i] = Math.tanh(drive * x) / norm;
+    }
+    return curve;
+  }
+
+  private triggerSubBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(24, Math.min(freqHz, 500));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.05, durationSec);
+    const attackSec = 0.006;
+    const releaseSec = 0.06;
+
+    const sustainEnd = time + Math.max(attackSec + 0.01, safeDuration);
+    const stopTime = sustainEnd + releaseSec;
+
+    // 1. Sub fundamental + subtle 2nd harmonic (octave above)
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = "sine";
+    subOsc.frequency.setValueAtTime(safeFreq, time);
+
+    const harmonicOsc = this.ctx.createOscillator();
+    harmonicOsc.type = "sine";
+    harmonicOsc.frequency.setValueAtTime(safeFreq * 2, time);
+
+    const harmonicGain = this.ctx.createGain();
+    const harmonicPeak = 0.14 * safeVel;
+    harmonicGain.gain.setValueAtTime(0.0001, time);
+    harmonicGain.gain.linearRampToValueAtTime(harmonicPeak, time + attackSec);
+    harmonicGain.gain.setValueAtTime(harmonicPeak, sustainEnd);
+    harmonicGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    // 2. Gentle lowpass filter to keep sub weight smooth
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    const cutoffHz = Math.min(550, Math.max(160, safeFreq * 3.5 + safeVel * 120));
+    filter.frequency.setValueAtTime(cutoffHz, time);
+    filter.Q.setValueAtTime(0.8, time);
+
+    // 3. Soft tanh saturation for warm low-end presence
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this.createSoftSaturationCurve(1.4 + safeVel * 0.8);
+    shaper.oversample = "2x";
+
+    // 4. Click-free amplitude envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.85);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    subOsc.connect(filter);
+    harmonicOsc.connect(harmonicGain);
+    harmonicGain.connect(filter);
+
+    filter.connect(shaper);
+    shaper.connect(ampGain);
+
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    subOsc.start(time);
+    harmonicOsc.start(time);
+    subOsc.stop(stopTime + 0.01);
+    harmonicOsc.stop(stopTime + 0.01);
   }
 
   private triggerBassSineFallback(
