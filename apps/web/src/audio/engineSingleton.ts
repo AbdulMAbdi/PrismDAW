@@ -1,4 +1,8 @@
-import { isMelodicChannel, resolveChannelPatternVolume } from "@prismdaw/shared";
+import {
+    isMelodicChannel,
+    isPercussionChannel,
+    resolveChannelPatternVolume,
+} from "@prismdaw/shared";
 import type { AudioFrequencyBands, Channel, Pattern } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
@@ -47,10 +51,10 @@ function schedulePatternAtStep(
         return true;
     };
 
-    // 1. Percussion step-sequencer channels only (kick, snare, hihat)
+    // 1. Percussion step-sequencer channels (kick, snare, hihat, percussion)
     for (const channel of allChannels) {
         if (!isChannelAudible(channel)) continue;
-        if (channel.kind !== "kick" && channel.kind !== "snare" && channel.kind !== "hihat") {
+        if (!isPercussionChannel(channel)) {
             continue;
         }
 
@@ -70,6 +74,13 @@ function schedulePatternAtStep(
             synthEngine.triggerSnare(playTime, velocity, reverbSend);
         } else if (channel.kind === "hihat") {
             synthEngine.triggerHiHat(playTime, velocity, reverbSend);
+        } else if (channel.kind === "percussion") {
+            synthEngine.triggerPercussion(
+                channel.instrumentId ?? channel.id,
+                playTime,
+                velocity,
+                reverbSend,
+            );
         }
     }
 

@@ -10,7 +10,7 @@ import { SynthEngine, midiToFrequency } from "./synthEngine";
 import { encodePcmToWav } from "./wavEncoder";
 
 const DEFAULT_TAIL_SECONDS = 2.5;
-const PERCUSSION_CHANNELS = new Set(["kick", "snare", "hihat"]);
+const PERCUSSION_CHANNELS = new Set(["kick", "snare", "hihat", "percussion"]);
 const MELODIC_CHANNELS = new Set(["synth", "piano", "guitar", "bass"]);
 
 function secondsPerSixteenth(bpm: number): number {
@@ -51,6 +51,9 @@ function schedulePercussion(
       break;
     case "hihat":
       engine.triggerHiHat(timeSec, gain, reverbSend);
+      break;
+    case "percussion":
+      engine.triggerPercussion(channel.instrumentId ?? channel.id, timeSec, gain, reverbSend);
       break;
     default:
       break;

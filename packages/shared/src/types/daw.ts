@@ -1,8 +1,26 @@
 export type PlaybackMode = "pattern" | "song";
 
-export type ChannelKind = "kick" | "snare" | "hihat" | "synth" | "piano" | "guitar" | "bass";
+export type ChannelKind =
+  | "kick"
+  | "snare"
+  | "hihat"
+  | "percussion"
+  | "synth"
+  | "piano"
+  | "guitar"
+  | "bass";
 
 export type InstrumentCategory = "percussion" | "melodic";
+
+export type PercussionInstrumentId =
+  | "open-hat"
+  | "clap"
+  | "rimshot"
+  | "tom-low"
+  | "tom-mid"
+  | "tom-high"
+  | "cowbell"
+  | "shaker";
 
 export type BassInstrumentId =
   | "sub-bass"
@@ -20,6 +38,7 @@ export type InstrumentId =
   | "synth"
   | "piano"
   | "guitar"
+  | PercussionInstrumentId
   | BassInstrumentId
   | (string & {});
 

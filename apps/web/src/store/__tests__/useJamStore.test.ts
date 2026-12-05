@@ -3,6 +3,9 @@ import {
   createDefaultRoomSnapshot,
   DEFAULT_CHANNEL_ORDER,
   DEFAULT_CHANNEL_VOLUME,
+  INSTRUMENT_CATALOG,
+  isMelodicChannel,
+  isPercussionChannel,
   normalizeRoomSnapshot,
 } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
@@ -382,6 +385,44 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       const normalized = normalizeRoomSnapshot(legacy);
       expect(normalized.patterns["pat-1"]?.volumeByChannel?.kick).toBe(0.65);
       expect(normalized.patterns["pat-1"]?.volumeByChannel?.snare).toBe(0.75);
+    });
+
+    it("registers all 8 expanded percussion presets and initializes steps, reverb=0, and volume=0.75 on addChannel", () => {
+      const expectedPercIds = [
+        "open-hat",
+        "clap",
+        "rimshot",
+        "tom-low",
+        "tom-mid",
+        "tom-high",
+        "cowbell",
+        "shaker",
+      ];
+      const catalogIds = INSTRUMENT_CATALOG.map((p) => p.id);
+      for (const id of expectedPercIds) {
+        expect(catalogIds).toContain(id);
+      }
+
+      useJamStore.getState().addChannel("clap");
+      const clapChannel = Object.values(useJamStore.getState().channels).find(
+        (ch) => ch.instrumentId === "clap",
+      );
+      expect(clapChannel).toBeDefined();
+      expect(clapChannel?.kind).toBe("percussion");
+      expect(isMelodicChannel(clapChannel)).toBe(false);
+      expect(isPercussionChannel(clapChannel)).toBe(true);
+
+      const pat1 = useJamStore.getState().patterns["pat-1"];
+      expect(pat1?.stepsByChannel[clapChannel!.id]).toHaveLength(16);
+      expect(pat1?.reverbByChannel[clapChannel!.id]).toBe(0);
+      expect(pat1?.volumeByChannel?.[clapChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
+
+      useJamStore.getState().createPattern("Perc Pattern");
+      const nextPatId = useJamStore.getState().transport.activePatternId!;
+      const nextPat = useJamStore.getState().patterns[nextPatId];
+      expect(nextPat?.stepsByChannel[clapChannel!.id]).toHaveLength(16);
+      expect(nextPat?.reverbByChannel[clapChannel!.id]).toBe(0);
+      expect(nextPat?.volumeByChannel?.[clapChannel!.id]).toBe(DEFAULT_CHANNEL_VOLUME);
     });
   });
 });

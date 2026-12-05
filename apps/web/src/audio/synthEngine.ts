@@ -282,6 +282,419 @@ export class SynthEngine {
   }
 
   /**
+   * Dispatches expanded percussion instruments by catalog `instrumentId` against `BaseAudioContext`,
+   * with a short click-free noise/impulse fallback for unknown custom IDs.
+   */
+  triggerPercussion(
+    instrumentId: InstrumentId,
+    time: number,
+    velocity = 0.85,
+    reverbSend = 0,
+  ): void {
+    const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
+    const safeVelocity = Number.isFinite(velocity) ? Math.max(0, Math.min(1, velocity)) : 0.85;
+    const safeReverb = Number.isFinite(reverbSend) ? Math.max(0, Math.min(1, reverbSend)) : 0;
+
+    if (safeVelocity <= 0) return;
+
+    switch (instrumentId) {
+      case "open-hat":
+        this.triggerOpenHat(safeTime, safeVelocity, safeReverb);
+        break;
+      case "clap":
+        this.triggerClap(safeTime, safeVelocity, safeReverb);
+        break;
+      case "rimshot":
+        this.triggerRimshot(safeTime, safeVelocity, safeReverb);
+        break;
+      case "tom-low":
+        this.triggerTom(safeTime, safeVelocity, safeReverb, {
+          startFreq: 165,
+          endFreq: 78,
+          pitchDropSec: 0.085,
+          decaySec: 0.26,
+          cutoffHz: 950,
+        });
+        break;
+      case "tom-mid":
+        this.triggerTom(safeTime, safeVelocity, safeReverb, {
+          startFreq: 240,
+          endFreq: 118,
+          pitchDropSec: 0.075,
+          decaySec: 0.21,
+          cutoffHz: 1350,
+        });
+        break;
+      case "tom-high":
+        this.triggerTom(safeTime, safeVelocity, safeReverb, {
+          startFreq: 340,
+          endFreq: 175,
+          pitchDropSec: 0.065,
+          decaySec: 0.165,
+          cutoffHz: 1900,
+        });
+        break;
+      case "cowbell":
+        this.triggerCowbell(safeTime, safeVelocity, safeReverb);
+        break;
+      case "shaker":
+        this.triggerShaker(safeTime, safeVelocity, safeReverb);
+        break;
+      default:
+        this.triggerPercussionFallback(safeTime, safeVelocity, safeReverb);
+        break;
+    }
+  }
+
+  private triggerCowbell(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const attackSec = 0.002;
+    const snapEndSec = 0.035;
+    const decaySec = 0.18 + safeVel * 0.08;
+    const stopTime = time + decaySec + 0.02;
+
+    // 1. Classic inharmonic square oscillator pair (~540 Hz + ~800 Hz)
+    const oscLow = this.ctx.createOscillator();
+    oscLow.type = "square";
+    oscLow.frequency.setValueAtTime(540, time);
+
+    const oscHigh = this.ctx.createOscillator();
+    oscHigh.type = "square";
+    oscHigh.frequency.setValueAtTime(800, time);
+
+    const mixGain = this.ctx.createGain();
+    mixGain.gain.setValueAtTime(0.45, time);
+
+    // 2. Bandpass filter to focus metallic bell resonance
+    const bpFilter = this.ctx.createBiquadFilter();
+    bpFilter.type = "bandpass";
+    bpFilter.frequency.setValueAtTime(780 + safeVel * 90, time);
+    bpFilter.Q.setValueAtTime(2.8, time);
+
+    // 3. Two-stage cowbell envelope (sharp strike + metallic decay)
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.68);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(
+      Math.max(0.0001, peakGain * 0.32),
+      time + snapEndSec,
+    );
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    oscLow.connect(mixGain);
+    oscHigh.connect(mixGain);
+    mixGain.connect(bpFilter);
+    bpFilter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    oscLow.start(time);
+    oscHigh.start(time);
+    oscLow.stop(stopTime);
+    oscHigh.stop(stopTime);
+  }
+
+  private triggerShaker(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const swellSec = 0.014; // softer brush attack than a hi-hat
+    const decaySec = 0.055 + safeVel * 0.025;
+    const totalEndSec = swellSec + decaySec;
+    const stopTime = time + totalEndSec + 0.02;
+
+    // 1. Filtered noise texture
+    const noiseSource = this.ctx.createBufferSource();
+    noiseSource.buffer = this.createWhiteNoiseBuffer(totalEndSec + 0.04);
+
+    // 2. Highpass filter to isolate crisp shaker sizzle
+    const hpFilter = this.ctx.createBiquadFilter();
+    hpFilter.type = "highpass";
+    hpFilter.frequency.setValueAtTime(5800 + safeVel * 900, time);
+    hpFilter.Q.setValueAtTime(1.2, time);
+
+    // 3. Soft swell + quick taper envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.58);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + swellSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + totalEndSec);
+
+    noiseSource.connect(hpFilter);
+    hpFilter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    noiseSource.start(time);
+    noiseSource.stop(stopTime);
+  }
+
+  private triggerTom(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+    tuning: {
+      startFreq: number;
+      endFreq: number;
+      pitchDropSec: number;
+      decaySec: number;
+      cutoffHz: number;
+    },
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const attackSec = 0.0025;
+    const decaySec = tuning.decaySec * (0.9 + safeVel * 0.2);
+    const stopTime = time + decaySec + 0.02;
+
+    // 1. Resonant drum body oscillator with downward pitch envelope
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = "sine";
+    const startHz = tuning.startFreq * (0.95 + safeVel * 0.12);
+    const endHz = tuning.endFreq;
+
+    bodyOsc.frequency.setValueAtTime(startHz, time);
+    bodyOsc.frequency.exponentialRampToValueAtTime(
+      Math.max(24, endHz),
+      time + Math.min(decaySec, tuning.pitchDropSec),
+    );
+
+    // 2. Warm lowpass filter to shape drumhead body
+    const lpFilter = this.ctx.createBiquadFilter();
+    lpFilter.type = "lowpass";
+    lpFilter.frequency.setValueAtTime(tuning.cutoffHz * (0.8 + safeVel * 0.4), time);
+    lpFilter.Q.setValueAtTime(1.4, time);
+
+    // 3. Click-free attack + smooth drum decay envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.85);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    bodyOsc.connect(lpFilter);
+    lpFilter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    bodyOsc.start(time);
+    bodyOsc.stop(stopTime);
+  }
+
+  private triggerRimshot(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const attackSec = 0.0015;
+    const decaySec = 0.04 + safeVel * 0.025; // ~42ms to 65ms tight rim snap
+    const stopTime = time + decaySec + 0.02;
+
+    // 1. Pitched transient body (fast downward pitch sweep for rim knock)
+    const pitchOsc = this.ctx.createOscillator();
+    pitchOsc.type = "triangle";
+    const startFreq = 1150 + safeVel * 350;
+    const endFreq = 290 + safeVel * 110;
+    pitchOsc.frequency.setValueAtTime(startFreq, time);
+    pitchOsc.frequency.exponentialRampToValueAtTime(
+      endFreq,
+      time + Math.min(decaySec, 0.03),
+    );
+
+    const pitchGain = this.ctx.createGain();
+    pitchGain.gain.setValueAtTime(0.75, time);
+    pitchGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    // 2. Crisp stick transient via narrow bandpass noise
+    const noiseSource = this.ctx.createBufferSource();
+    noiseSource.buffer = this.createWhiteNoiseBuffer(decaySec + 0.03);
+
+    const bpFilter = this.ctx.createBiquadFilter();
+    bpFilter.type = "bandpass";
+    bpFilter.frequency.setValueAtTime(2200 + safeVel * 700, time);
+    bpFilter.Q.setValueAtTime(3.0, time);
+
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, time);
+    noiseGain.gain.linearRampToValueAtTime(0.55 * safeVel, time + attackSec);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, time + Math.min(decaySec, 0.035));
+
+    // 3. Master voice gain + click-free envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.78);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    pitchOsc.connect(pitchGain);
+    pitchGain.connect(ampGain);
+
+    noiseSource.connect(bpFilter);
+    bpFilter.connect(noiseGain);
+    noiseGain.connect(ampGain);
+
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    pitchOsc.start(time);
+    noiseSource.start(time);
+    pitchOsc.stop(stopTime);
+    noiseSource.stop(stopTime);
+  }
+
+  private triggerClap(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const burstOffsetsSec = [0, 0.01, 0.02, 0.03];
+    const tailStartSec = 0.034;
+    const tailDecaySec = 0.11 + safeVel * 0.06;
+    const totalEndSec = tailStartSec + tailDecaySec;
+    const stopTime = time + totalEndSec + 0.02;
+
+    // 1. Noise source for layered clap bursts + tail
+    const noiseSource = this.ctx.createBufferSource();
+    noiseSource.buffer = this.createWhiteNoiseBuffer(totalEndSec + 0.05);
+
+    // 2. Bandpass filter for crisp mid-high clap snap
+    const bpFilter = this.ctx.createBiquadFilter();
+    bpFilter.type = "bandpass";
+    bpFilter.frequency.setValueAtTime(1450 + safeVel * 250, time);
+    bpFilter.Q.setValueAtTime(1.1, time);
+
+    // 3. Amplitude envelope: stacked micro-bursts followed by decaying tail
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.75);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+
+    burstOffsetsSec.forEach((offset, idx) => {
+      const burstStart = time + offset;
+      const burstPeakTime = burstStart + 0.0025;
+      const burstDipTime = burstStart + 0.0085;
+      const burstScale = idx === burstOffsetsSec.length - 1 ? 1.0 : 0.72 + idx * 0.08;
+
+      ampGain.gain.linearRampToValueAtTime(peakGain * burstScale, burstPeakTime);
+      if (offset + 0.0085 < tailStartSec) {
+        ampGain.gain.exponentialRampToValueAtTime(
+          Math.max(0.0001, peakGain * 0.18),
+          burstDipTime,
+        );
+      }
+    });
+
+    ampGain.gain.setValueAtTime(peakGain * 0.65, time + tailStartSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + totalEndSec);
+
+    noiseSource.connect(bpFilter);
+    bpFilter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    noiseSource.start(time);
+    noiseSource.stop(stopTime);
+  }
+
+  private createWhiteNoiseBuffer(durationSec = 0.5): AudioBuffer {
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.max(1, Math.floor(sampleRate * durationSec));
+    const buffer = this.ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  private triggerOpenHat(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const attackSec = 0.0025;
+    const decaySec = 0.18 + safeVel * 0.16; // ~0.20s to 0.34s open decay
+    const stopTime = time + decaySec + 0.02;
+
+    // 1. Airy white-noise source
+    const noiseSource = this.ctx.createBufferSource();
+    noiseSource.buffer = this.createWhiteNoiseBuffer(decaySec + 0.05);
+
+    // 2. Subtle metallic high-frequency ring
+    const metalOsc = this.ctx.createOscillator();
+    metalOsc.type = "square";
+    metalOsc.frequency.setValueAtTime(6400 + safeVel * 1200, time);
+
+    const metalGain = this.ctx.createGain();
+    metalGain.gain.setValueAtTime(0.18 * safeVel, time);
+    metalGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec * 0.75);
+
+    // 3. Highpass filter to keep shimmer crisp and clear of low-mids
+    const hpFilter = this.ctx.createBiquadFilter();
+    hpFilter.type = "highpass";
+    hpFilter.frequency.setValueAtTime(6800, time);
+    hpFilter.Q.setValueAtTime(0.8, time);
+
+    // 4. Click-free attack + smooth open decay envelope
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.65);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    noiseSource.connect(hpFilter);
+    metalOsc.connect(metalGain);
+    metalGain.connect(hpFilter);
+
+    hpFilter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    noiseSource.start(time);
+    metalOsc.start(time);
+    noiseSource.stop(stopTime);
+    metalOsc.stop(stopTime);
+  }
+
+  private triggerPercussionFallback(
+    time: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(1800, time);
+    filter.Q.setValueAtTime(1.5, time);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, velocity * 0.65);
+    const stopTime = time + 0.09;
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.004);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    noise.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    noise.start(time);
+    noise.stop(stopTime + 0.01);
+  }
+
+  /**
    * Dispatches melodic bass notes by catalog `instrumentId` against `BaseAudioContext`,
    * with a click-free sine fallback for unknown custom IDs.
    */

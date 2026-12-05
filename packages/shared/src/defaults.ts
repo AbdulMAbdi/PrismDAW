@@ -16,6 +16,14 @@ export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "kick", label: "Kick 808", kind: "kick", category: "percussion", defaultColor: "#22d3ee" },
     { id: "snare", label: "Snare Clap", kind: "snare", category: "percussion", defaultColor: "#f472b6" },
     { id: "hihat", label: "Closed Hat", kind: "hihat", category: "percussion", defaultColor: "#facc15" },
+    { id: "open-hat", label: "Open Hat", kind: "percussion", category: "percussion", defaultColor: "#fde047" },
+    { id: "clap", label: "Clap", kind: "percussion", category: "percussion", defaultColor: "#fb7185" },
+    { id: "rimshot", label: "Rimshot", kind: "percussion", category: "percussion", defaultColor: "#fca5a5" },
+    { id: "tom-low", label: "Low Tom", kind: "percussion", category: "percussion", defaultColor: "#2dd4bf" },
+    { id: "tom-mid", label: "Mid Tom", kind: "percussion", category: "percussion", defaultColor: "#34d399" },
+    { id: "tom-high", label: "High Tom", kind: "percussion", category: "percussion", defaultColor: "#60a5fa" },
+    { id: "cowbell", label: "Cowbell", kind: "percussion", category: "percussion", defaultColor: "#f59e0b" },
+    { id: "shaker", label: "Shaker", kind: "percussion", category: "percussion", defaultColor: "#cbd5e1" },
     { id: "synth", label: "Prism Lead", kind: "synth", category: "melodic", defaultColor: "#a78bfa" },
     { id: "piano", label: "Prism Keys", kind: "piano", category: "melodic", defaultColor: "#38bdf8" },
     { id: "guitar", label: "Nylon Pluck", kind: "guitar", category: "melodic", defaultColor: "#fb923c" },
@@ -28,6 +36,16 @@ export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "dub-bass", label: "Dub Bass", kind: "bass", category: "melodic", defaultColor: "#06b6d4" },
     // TODO(instruments): register additional procedural drum & synth presets here
 ];
+
+export function isPercussionChannel(channel: Pick<Channel, "kind"> | undefined): boolean {
+    if (!channel) return false;
+    return (
+        channel.kind === "kick" ||
+        channel.kind === "snare" ||
+        channel.kind === "hihat" ||
+        channel.kind === "percussion"
+    );
+}
 
 export function isMelodicChannel(channel: Pick<Channel, "kind"> | undefined): boolean {
     if (!channel) return false;

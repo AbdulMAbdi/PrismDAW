@@ -71,7 +71,9 @@ export function ChannelRack() {
     if (channel.kind === "kick") synth.triggerKick(now, 0.9 * vol, rev);
     else if (channel.kind === "snare") synth.triggerSnare(now, 0.9 * vol, rev);
     else if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9 * vol, rev);
-    else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
+    else if (channel.kind === "percussion") {
+      synth.triggerPercussion(channel.instrumentId ?? channel.id, now, 0.9 * vol, rev);
+    } else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
     else if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85 * vol, rev);
     else if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85 * vol, rev);
     else if (channel.kind === "bass") {
