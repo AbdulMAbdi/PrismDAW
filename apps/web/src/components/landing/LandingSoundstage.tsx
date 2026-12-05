@@ -346,7 +346,6 @@ export function LandingSoundstage() {
             23 procedural voices, multiplayer Piano Roll &amp; Channel Rack, Push-to-Talk voice,
             and lossless <code className="font-mono text-[var(--text-primary)]">.wav</code> export
             — zero installs, instant live sessions.{" "}
-            <span className="text-[var(--text-muted)]">Vocal Booth arriving in v1.5.</span>
           </p>
 
           {/* Hardware-Style Floating Session Dock */}

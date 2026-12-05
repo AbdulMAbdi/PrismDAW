@@ -2,6 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { UserRole } from "@prismdaw/shared";
+import { computeBoothRecordingDurationSec } from "@/audio/boothCapture";
+import {
+  abortBoothRecording,
+  startBoothRecording,
+  stopBoothRecording,
+} from "@/audio/boothSession";
 import { PresenceBar } from "@/components/daw/PresenceBar";
 import { RoomChat } from "@/components/daw/RoomChat";
 import { getVoiceChatManager } from "@/realtime/voiceChat";
@@ -23,7 +29,35 @@ export function RoomSidebar() {
 
   const presence = useJamStore((s) => s.presence);
   const localUserId = useJamStore((s) => s.localUserId);
+  const boothRecording = useJamStore((s) => s.boothRecording);
+  const boothProcessing = useJamStore((s) => s.boothProcessing);
+  const boothCleanMic = useJamStore((s) => s.boothCleanMic);
+  const boothTargetDurationSec = useJamStore((s) => s.boothTargetDurationSec);
+  const boothStatus = useJamStore((s) => s.boothStatus);
+  const boothError = useJamStore((s) => s.boothError);
+  const setBoothCleanMic = useJamStore((s) => s.setBoothCleanMic);
+  const transportBpm = useJamStore((s) => s.transport.bpm);
+  const playbackMode = useJamStore((s) => s.transport.playbackMode ?? s.transport.mode);
+  const activePatternId = useJamStore((s) => s.transport.activePatternId);
+  const patterns = useJamStore((s) => s.patterns);
+  const songClips = useJamStore((s) => s.songClips);
+
+  const [boothElapsedSec, setBoothElapsedSec] = useState(0);
   const voiceManagerRef = useRef(getVoiceChatManager());
+
+  const activePattern =
+    (activePatternId ? patterns[activePatternId] : undefined) ?? Object.values(patterns)[0];
+  const songLengthBars =
+    songClips.length > 0
+      ? Math.max(...songClips.map((clip) => clip.startBar + clip.lengthBars))
+      : 1;
+  const normalizedMode = playbackMode === "song" ? "song" : "pattern";
+  const nextPassDurationSec = computeBoothRecordingDurationSec({
+    mode: normalizedMode,
+    bpm: transportBpm,
+    activePatternLengthSteps: activePattern?.lengthSteps ?? 16,
+    songLengthBars,
+  });
 
   const stopTalkingSafely = () => {
     console.log("[RoomSidebar] stopTalkingSafely", { isTalking, inVoice });
@@ -71,10 +105,37 @@ export function RoomSidebar() {
   };
 
   useEffect(() => {
+    const manager = voiceManagerRef.current;
     return () => {
-      voiceManagerRef.current.destroy();
+      manager.destroy();
+      abortBoothRecording();
     };
   }, []);
+
+  useEffect(() => {
+    if (!boothRecording) {
+      return;
+    }
+
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setBoothElapsedSec((Date.now() - startedAt) / 1000);
+    }, 100);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [boothRecording]);
+
+  const handleStartBooth = () => {
+    setBoothElapsedSec(0);
+    void startBoothRecording();
+  };
+
+  const handleStopBooth = () => {
+    setBoothElapsedSec(0);
+    void stopBoothRecording({ autoCutoff: false });
+  };
 
   if (isCollapsed) {
     return (
@@ -107,11 +168,17 @@ export function RoomSidebar() {
           <button
             type="button"
             onClick={() => setActiveTab("voice")}
-            className={`rounded px-2.5 py-1 font-semibold transition ${activeTab === "voice"
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-semibold transition ${activeTab === "voice"
               ? "bg-[var(--bg-surface-elevated)] text-[var(--accent-primary)] shadow-sm"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
           >
+            {boothRecording && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-stop)]"
+              />
+            )}
             Voice ({presence.length})
           </button>
         </div>
@@ -219,6 +286,88 @@ export function RoomSidebar() {
                 </span>
               </div>
             ))}
+          </div>
+
+          {/* v1.5 Minimal Booth Capture Card */}
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-[var(--text-primary)]">Minimal Booth</span>
+                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  v1.5
+                </span>
+              </div>
+              {boothRecording ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-stop)]/50 bg-[var(--accent-stop)]/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-stop)]">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-stop)]" />
+                  {boothElapsedSec.toFixed(1)}s / {(boothTargetDurationSec ?? nextPassDurationSec).toFixed(1)}s
+                </span>
+              ) : (
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {normalizedMode === "song"
+                    ? `Song · ${songLengthBars}b`
+                    : `Pat · ${activePattern?.lengthSteps ?? 16}st`}{" "}
+                  ({nextPassDurationSec.toFixed(1)}s)
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={boothRecording || boothProcessing}
+                onClick={handleStartBooth}
+                style={
+                  !boothRecording && !boothProcessing
+                    ? { backgroundColor: "var(--accent-stop)", color: "#ffffff" }
+                    : undefined
+                }
+                className="flex-1 rounded-md px-3 py-1.5 font-semibold transition hover:opacity-90 disabled:cursor-not-allowed disabled:border disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-surface-elevated)] disabled:text-[var(--text-muted)]"
+              >
+                {boothProcessing ? "Decoding..." : "Enter Booth / Record Mic"}
+              </button>
+
+              {boothRecording && (
+                <button
+                  type="button"
+                  disabled={boothProcessing}
+                  onClick={handleStopBooth}
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-1.5 font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+                >
+                  Stop
+                </button>
+              )}
+            </div>
+
+            <label className="flex items-start gap-2 pt-0.5 text-[11px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={boothCleanMic}
+                disabled={boothRecording || boothProcessing}
+                onChange={(e) => setBoothCleanMic(e.target.checked)}
+                style={{ accentColor: "var(--accent-primary)" }}
+                className="mt-0.5"
+              />
+              <span>
+                Headphones / Clean Mic{" "}
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  (low-latency, disables voice DSP)
+                </span>
+              </span>
+            </label>
+
+            {boothError && (
+              <div
+                role="alert"
+                className="rounded-md border border-[var(--accent-stop)]/40 bg-[var(--accent-stop)]/10 px-2.5 py-1.5 text-[11px] text-[var(--accent-stop)]"
+              >
+                {boothError}
+              </div>
+            )}
+
+            {boothStatus && !boothError && (
+              <p className="font-mono text-[10px] text-[var(--text-secondary)]">{boothStatus}</p>
+            )}
           </div>
         </div>
       )}

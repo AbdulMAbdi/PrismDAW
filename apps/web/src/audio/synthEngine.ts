@@ -1,4 +1,5 @@
-import type { InstrumentId } from "@prismdaw/shared";
+import type { BoothClip, InstrumentId } from "@prismdaw/shared";
+import { reverseAudioBuffer } from "./boothCapture";
 
 export function midiToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -1906,6 +1907,78 @@ export class SynthEngine {
 
     osc.start(time);
     osc.stop(stopTime + 0.01);
+  }
+
+  /**
+   * Schedules a recorded Minimal Booth AudioBuffer clip onto this engine's BaseAudioContext
+   * (works identically in both live AudioContext playback and OfflineAudioContext WAV export).
+   * Optional `bufferOffsetSec` advances into the trimmed playback window for pause/resume preview.
+   */
+  triggerBoothClip(
+    buffer: AudioBuffer,
+    clip: BoothClip,
+    timeSec: number,
+    bufferOffsetSec = 0,
+  ): AudioBufferSourceNode | null {
+    if (!buffer || buffer.duration <= 0) {
+      return null;
+    }
+
+    const safeTime = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+    const safeGain = Number.isFinite(clip.gain) ? Math.max(0, Math.min(1.5, clip.gain)) : 1;
+    const safeRate = Number.isFinite(clip.playbackRate)
+      ? Math.max(0.5, Math.min(1.5, clip.playbackRate))
+      : 1;
+    const safeReverb = Number.isFinite(clip.reverbSend)
+      ? Math.max(0, Math.min(1, clip.reverbSend))
+      : 0;
+
+    const rawTrimStart = Number.isFinite(clip.trimStartSec) ? clip.trimStartSec : 0;
+    const rawTrimEnd = Number.isFinite(clip.trimEndSec) ? clip.trimEndSec : buffer.duration;
+    const trimStart = Math.max(0, Math.min(buffer.duration, rawTrimStart));
+    const trimEnd = Math.max(trimStart, Math.min(buffer.duration, rawTrimEnd));
+    const trimmedDuration = trimEnd - trimStart;
+
+    const safeBufferOffset = Number.isFinite(bufferOffsetSec)
+      ? Math.max(0, Math.min(trimmedDuration, bufferOffsetSec))
+      : 0;
+    const remainingDuration = trimmedDuration - safeBufferOffset;
+
+    if (safeGain <= 0 || remainingDuration <= 0.005) {
+      return null;
+    }
+
+    const playbackBuffer = clip.reversed ? reverseAudioBuffer(this.ctx, buffer) : buffer;
+    const baseOffsetSec = clip.reversed
+      ? Math.max(0, buffer.duration - trimEnd)
+      : trimStart;
+    const offsetSec = baseOffsetSec + safeBufferOffset;
+
+    const source = this.ctx.createBufferSource();
+    source.buffer = playbackBuffer;
+    source.playbackRate.setValueAtTime(safeRate, safeTime);
+
+    const ampGain = this.ctx.createGain();
+    ampGain.gain.setValueAtTime(safeGain, safeTime);
+
+    if (clip.filterType !== "none" && typeof this.ctx.createBiquadFilter === "function") {
+      const filter = this.ctx.createBiquadFilter();
+      const safeFreq = Number.isFinite(clip.filterFrequency)
+        ? Math.max(80, Math.min(12000, clip.filterFrequency))
+        : 2400;
+      filter.type = clip.filterType;
+      filter.frequency.setValueAtTime(safeFreq, safeTime);
+      filter.Q.setValueAtTime(1.0, safeTime);
+
+      source.connect(filter);
+      filter.connect(ampGain);
+    } else {
+      source.connect(ampGain);
+    }
+
+    this.routeWithReverbSend(ampGain, safeReverb);
+    source.start(safeTime, offsetSec, remainingDuration);
+    return source;
   }
 
   private getOrCreateGuitarBuffer(freqHz: number): AudioBuffer {

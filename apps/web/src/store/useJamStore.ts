@@ -15,6 +15,8 @@ import {
   resolveChannelPatternVolume,
 } from "@prismdaw/shared";
 import type {
+  BoothClip,
+  BoothFilterType,
   Channel,
   ChatMessage,
   ClientMessage,
@@ -30,6 +32,7 @@ import type {
   Step,
   TransportState,
 } from "@prismdaw/shared";
+import { clearBoothBuffers, deleteBoothBuffer } from "@/audio/boothCapture";
 import { getJamRoomSocket, type ConnectOptions } from "@/realtime/jamRoomSocket";
 import { getOrCreateSessionIdentity } from "@/realtime/sessionIdentity";
 
@@ -227,11 +230,54 @@ const VALID_SHADER_PRESETS = new Set<ShaderPresetId>([
 
 const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
 
+const VALID_BOOTH_FILTERS = new Set<BoothFilterType>([
+  "none",
+  "lowpass",
+  "bandpass",
+  "highpass",
+]);
+
+function normalizeBoothClip(clip: BoothClip): BoothClip {
+  const safeDuration = Math.max(0.05, Number.isFinite(clip.durationSec) ? clip.durationSec : 0.05);
+  const trimStartSec = clampFinite(clip.trimStartSec, 0, Math.max(0, safeDuration - 0.05), 0);
+  const trimEndSec = clampFinite(
+    clip.trimEndSec,
+    trimStartSec + 0.05,
+    safeDuration,
+    safeDuration,
+  );
+  return {
+    ...clip,
+    name: sanitizeLabel(clip.name, "Booth Take"),
+    durationSec: safeDuration,
+    startBar: Math.max(0, Math.floor(Number.isFinite(clip.startBar) ? clip.startBar : 0)),
+    startOffsetSec: clampFinite(clip.startOffsetSec, 0, 120, 0),
+    trimStartSec,
+    trimEndSec,
+    gain: clampFinite(clip.gain, 0, 1.5, 1),
+    reverbSend: clampFinite(clip.reverbSend, 0, 1, 0),
+    reversed: Boolean(clip.reversed),
+    playbackRate: clampFinite(clip.playbackRate, 0.5, 1.5, 1),
+    filterType: VALID_BOOTH_FILTERS.has(clip.filterType) ? clip.filterType : "none",
+    filterFrequency: clampFinite(clip.filterFrequency, 80, 12000, 2400),
+  };
+}
+
 export interface JamStoreState {
   songTitle: string;
   channels: Record<string, Channel>;
   patterns: Record<string, Pattern>;
   songClips: SongClip[];
+  boothClips: BoothClip[];
+  boothArmed: boolean;
+  boothRecording: boolean;
+  boothProcessing: boolean;
+  boothCleanMic: boolean;
+  boothTargetDurationSec: number | null;
+  boothStatus: string | null;
+  boothError: string | null;
+  /** When non-null, clicking an empty SongGrid cell places this BoothClip instead of a pattern. */
+  activeSongBrushBoothClipId: string | null;
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
   presence: PresenceUser[];
@@ -282,6 +328,18 @@ export interface JamStoreState {
   setSongBar: (songBar: number) => void;
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
+  // v1.5 Minimal Booth actions (AudioBuffers stay in runtime boothCapture registry)
+  setBoothArmed: (armed: boolean) => void;
+  setBoothRecording: (recording: boolean) => void;
+  setBoothProcessing: (processing: boolean) => void;
+  setBoothCleanMic: (cleanMic: boolean) => void;
+  setBoothTargetDurationSec: (durationSec: number | null) => void;
+  setBoothStatus: (status: string | null, error?: string | null) => void;
+  setActiveSongBrushBoothClipId: (clipId: string | null) => void;
+  addBoothClip: (clip: BoothClip) => void;
+  updateBoothClip: (clipId: string, patch: Partial<Omit<BoothClip, "id">>) => void;
+  removeBoothClip: (clipId: string) => void;
+  clearBoothClips: () => void;
   applyServerMessage: (message: ServerMessage) => void;
 }
 
@@ -290,6 +348,15 @@ export const useJamStore = create<JamStoreState>((set) => ({
   channels: initialSnapshot.channels,
   patterns: initialSnapshot.patterns,
   songClips: initialSnapshot.songClips,
+  boothClips: [],
+  boothArmed: false,
+  boothRecording: false,
+  boothProcessing: false,
+  boothCleanMic: true,
+  boothTargetDurationSec: null,
+  boothStatus: null,
+  boothError: null,
+  activeSongBrushBoothClipId: null,
   transport: initialSnapshot.transport,
   shaderUniforms: initialSnapshot.shaderUniforms,
   presence: [],
@@ -582,6 +649,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         patch: { activePatternId: patternId },
       });
       return {
+        activeSongBrushBoothClipId: null,
         transport: {
           ...state.transport,
           activePatternId: patternId,
@@ -809,6 +877,82 @@ export const useJamStore = create<JamStoreState>((set) => ({
     const trimmed = content.trim();
     if (!trimmed) return;
     emitClientMessage({ type: "CHAT_SEND", content: trimmed });
+  },
+
+  setBoothArmed: (boothArmed) => set({ boothArmed }),
+  setBoothRecording: (boothRecording) => set({ boothRecording }),
+  setBoothProcessing: (boothProcessing) => set({ boothProcessing }),
+  setBoothCleanMic: (boothCleanMic) => set({ boothCleanMic }),
+  setBoothTargetDurationSec: (boothTargetDurationSec) => set({ boothTargetDurationSec }),
+  setBoothStatus: (boothStatus, boothError = null) => set({ boothStatus, boothError }),
+  setActiveSongBrushBoothClipId: (clipId) =>
+    set((state) => {
+      if (clipId === null) {
+        return { activeSongBrushBoothClipId: null };
+      }
+      const exists = state.boothClips.some((c) => c.id === clipId);
+      return exists ? { activeSongBrushBoothClipId: clipId } : state;
+    }),
+
+  addBoothClip: (clip) =>
+    set((state) => {
+      const normalized = normalizeBoothClip(clip);
+      const exists = state.boothClips.some((c) => c.id === normalized.id);
+      return {
+        boothClips: exists
+          ? state.boothClips.map((c) => (c.id === normalized.id ? normalized : c))
+          : [...state.boothClips, normalized],
+      };
+    }),
+
+  updateBoothClip: (clipId, patch) =>
+    set((state) => {
+      const existing = state.boothClips.find((c) => c.id === clipId);
+      if (!existing) return state;
+      const updated = normalizeBoothClip({ ...existing, ...patch, id: clipId });
+      return {
+        boothClips: state.boothClips.map((c) => (c.id === clipId ? updated : c)),
+      };
+    }),
+
+  removeBoothClip: (clipId) => {
+    deleteBoothBuffer(clipId);
+    set((state) => {
+      const removedSongClips = state.songClips.filter(
+        (c) => c.kind === "booth" && c.boothClipId === clipId,
+      );
+      for (const songClip of removedSongClips) {
+        emitClientMessage({ type: "SONG_CLIP_DELETE", clipId: songClip.id });
+      }
+      return {
+        boothClips: state.boothClips.filter((c) => c.id !== clipId),
+        songClips: state.songClips.filter(
+          (c) => !(c.kind === "booth" && c.boothClipId === clipId),
+        ),
+        activeSongBrushBoothClipId:
+          state.activeSongBrushBoothClipId === clipId ? null : state.activeSongBrushBoothClipId,
+      };
+    });
+  },
+
+  clearBoothClips: () => {
+    clearBoothBuffers();
+    set((state) => {
+      const removedSongClips = state.songClips.filter((c) => c.kind === "booth");
+      for (const songClip of removedSongClips) {
+        emitClientMessage({ type: "SONG_CLIP_DELETE", clipId: songClip.id });
+      }
+      return {
+        boothClips: [],
+        songClips: state.songClips.filter((c) => c.kind !== "booth"),
+        activeSongBrushBoothClipId: null,
+        boothRecording: false,
+        boothProcessing: false,
+        boothTargetDurationSec: null,
+        boothStatus: null,
+        boothError: null,
+      };
+    });
   },
 
   addChannel: (instrumentId) =>

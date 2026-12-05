@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { DEFAULT_SONG_TITLE, getSongDisplayTitle } from "@prismdaw/shared";
 import type { PlaybackMode } from "@prismdaw/shared";
+import { computeBoothAudibleDurationSec } from "@/audio/boothCapture";
 import { seekTransport } from "@/audio/engineSingleton";
+import { secondsPerSixteenth } from "@/audio/scheduler";
 import { useJamStore } from "@/store/useJamStore";
 
 const TRACK_INDICES = [0, 1, 2, 3];
@@ -14,15 +16,23 @@ export function SongGrid() {
   const songTitle = useJamStore((s) => s.songTitle);
   const renameSong = useJamStore((s) => s.renameSong);
   const songClips = useJamStore((s) => s.songClips);
+  const boothClips = useJamStore((s) => s.boothClips);
+  const activeSongBrushBoothClipId = useJamStore((s) => s.activeSongBrushBoothClipId);
   const patterns = useJamStore((s) => s.patterns);
   const playbackMode = useJamStore((s) => s.transport.playbackMode);
+  const bpm = useJamStore((s) => s.transport.bpm);
   const activePatternId = useJamStore((s) => s.transport.activePatternId);
   const songBar = useJamStore((s) => s.transport.songBar);
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
 
   const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
+  const setActiveSongBrushBoothClipId = useJamStore((s) => s.setActiveSongBrushBoothClipId);
   const upsertSongClip = useJamStore((s) => s.upsertSongClip);
   const deleteSongClip = useJamStore((s) => s.deleteSongClip);
+
+  const activeBrushBoothClip = activeSongBrushBoothClipId
+    ? boothClips.find((c) => c.id === activeSongBrushBoothClipId) ?? null
+    : null;
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
@@ -70,11 +80,27 @@ export function SongGrid() {
   };
 
   const handleAddClip = (trackIndex: number, startBar: number) => {
+    if (activeBrushBoothClip) {
+      const barDurationSec = 16 * secondsPerSixteenth(bpm);
+      const audibleSec = computeBoothAudibleDurationSec(activeBrushBoothClip);
+      const defaultLengthBars = Math.max(1, Math.ceil(audibleSec / barDurationSec));
+
+      upsertSongClip({
+        kind: "booth",
+        boothClipId: activeBrushBoothClip.id,
+        trackIndex,
+        startBar,
+        lengthBars: defaultLengthBars,
+      });
+      return;
+    }
+
     if (!activePatternId) return;
     const activePattern = patterns[activePatternId];
     const defaultLengthBars = Math.max(1, Math.ceil((activePattern?.lengthSteps ?? 16) / 16));
 
     upsertSongClip({
+      kind: "pattern",
       patternId: activePatternId,
       trackIndex,
       startBar,
@@ -136,7 +162,24 @@ export function SongGrid() {
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {activeBrushBoothClip && (
+            <div className="flex items-center gap-1.5 rounded-md border border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/15 px-2.5 py-1 text-xs">
+              <span className="font-mono text-[11px] font-semibold text-[var(--accent-primary)]">
+                Brush: 🎤 {activeBrushBoothClip.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSongBrushBoothClipId(null)}
+                title="Switch back to pattern brush"
+                className="rounded px-1 font-mono text-[10px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-control)] hover:text-[var(--text-primary)]"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5 text-xs">
           {(["pattern", "song"] as const).map((mode) => {
             const isActive = playbackMode === mode;
             return (
@@ -161,6 +204,7 @@ export function SongGrid() {
               </button>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -223,8 +267,43 @@ export function SongGrid() {
                     bar >= c.startBar &&
                     bar < c.startBar + c.lengthBars,
                 );
-                const pattern = clip ? patterns[clip.patternId] : undefined;
+                const isBoothSongClip = clip?.kind === "booth";
+                const pattern =
+                  clip && !isBoothSongClip && clip.patternId
+                    ? patterns[clip.patternId]
+                    : undefined;
+                const boothTake =
+                  clip && isBoothSongClip && clip.boothClipId
+                    ? boothClips.find((b) => b.id === clip.boothClipId)
+                    : undefined;
                 const isActiveBar = playbackMode === "song" && songBar === bar;
+
+                const clipStyle = clip
+                  ? isBoothSongClip
+                    ? {
+                        backgroundColor: "#f43f5e",
+                        borderColor: "#fb7185",
+                        color: "#ffffff",
+                      }
+                    : {
+                        backgroundColor: pattern?.color ?? "#8b5cf6",
+                        borderColor: pattern?.color ?? "#8b5cf6",
+                        color: "#09090b",
+                      }
+                  : {
+                      backgroundColor: isActiveBar
+                        ? "var(--grid-playhead)"
+                        : bar % 2 === 0
+                          ? "var(--grid-cell)"
+                          : "var(--grid-cell-alt)",
+                    };
+
+                const clipLabel =
+                  clip && bar === clip.startBar
+                    ? isBoothSongClip
+                      ? `🎤 ${boothTake?.name ?? "Booth"}`
+                      : (pattern?.name ?? clip.patternId ?? "Pattern")
+                    : "";
 
                 return (
                   <button
@@ -234,27 +313,13 @@ export function SongGrid() {
                     onClick={() =>
                       clip ? handleDeleteClip(clip.id) : handleAddClip(trackIndex, bar)
                     }
-                    style={
-                      clip
-                        ? {
-                          backgroundColor: pattern?.color ?? "#8b5cf6",
-                          borderColor: pattern?.color ?? "#8b5cf6",
-                          color: "#09090b",
-                        }
-                        : {
-                          backgroundColor: isActiveBar
-                            ? "var(--grid-playhead)"
-                            : bar % 2 === 0
-                              ? "var(--grid-cell)"
-                              : "var(--grid-cell-alt)",
-                        }
-                    }
-                    className={`flex h-9 items-center justify-center rounded-md border text-[11px] font-bold transition ${clip
+                    style={clipStyle}
+                    className={`flex h-9 items-center justify-center truncate rounded-md border px-1 text-[11px] font-bold transition ${clip
                       ? "shadow-sm hover:brightness-110"
                       : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]"
                       }`}
                   >
-                    {clip && bar === clip.startBar ? (pattern?.name ?? clip.patternId) : ""}
+                    {clipLabel}
                   </button>
                 );
               })}

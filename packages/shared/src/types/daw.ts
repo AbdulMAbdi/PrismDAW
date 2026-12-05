@@ -123,9 +123,16 @@ export interface Pattern {
   lockedByUserId: string | null;
 }
 
+export type SongClipKind = "pattern" | "booth";
+
 export interface SongClip {
   id: string;
-  patternId: string;
+  /** Clip kind; defaults to "pattern" for backward compatibility with legacy snapshots. */
+  kind?: SongClipKind;
+  /** Pattern ID when kind is "pattern" (or omitted). */
+  patternId?: string;
+  /** BoothClip ID when kind is "booth". */
+  boothClipId?: string;
   trackIndex: number;
   startBar: number;
   lengthBars: number;
@@ -141,4 +148,26 @@ export interface TransportState {
   songBar: number;
   activePatternId: string | null;
   loopEnabled: boolean;
+}
+
+export type BoothFilterType = "none" | "lowpass" | "bandpass" | "highpass";
+
+export interface BoothClip {
+  id: string;
+  name: string;
+  durationSec: number;
+  startBar: number;
+  startOffsetSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  /** Linear clip gain (0..1.5, default 1). */
+  gain: number;
+  /** Reverb send amount (0..1, default 0). */
+  reverbSend: number;
+  reversed: boolean;
+  /** Playback speed / pitch shift multiplier (0.5..1.5, default 1). */
+  playbackRate: number;
+  filterType: BoothFilterType;
+  /** Filter cutoff/center frequency in Hz (80..12000). */
+  filterFrequency: number;
 }

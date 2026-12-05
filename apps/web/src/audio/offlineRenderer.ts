@@ -1,11 +1,17 @@
 import { resolveChannelPatternVolume } from "@prismdaw/shared";
 import type {
+  BoothClip,
   Channel,
   Pattern,
   PianoNote,
   RoomSnapshot,
   WavExportOptions,
 } from "@prismdaw/shared";
+
+export interface OfflineBoothRenderInput {
+  clips: BoothClip[];
+  buffers: ReadonlyMap<string, AudioBuffer>;
+}
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import { encodePcmToWav } from "./wavEncoder";
 
@@ -155,6 +161,7 @@ function schedulePatternStep(
 export async function renderProjectToWav(
   snapshot: RoomSnapshot,
   options: WavExportOptions,
+  booth?: OfflineBoothRenderInput,
 ): Promise<Blob> {
   if (typeof OfflineAudioContext === "undefined") {
     throw new Error("OfflineAudioContext is not available in this environment.");
@@ -209,6 +216,9 @@ export async function renderProjectToWav(
       const timeSec = step * stepDurationSec;
 
       for (const clip of snapshot.songClips) {
+        if (clip.kind === "booth" || !clip.patternId) {
+          continue;
+        }
         if (currentBar < clip.startBar || currentBar >= clip.startBar + clip.lengthBars) {
           continue;
         }
@@ -229,6 +239,27 @@ export async function renderProjectToWav(
           audibleChannels,
         );
       }
+    }
+  }
+
+  // 3b. Schedule ONLY SongGrid-placed Minimal Booth clips in Song export mode
+  // (unplaced Booth takes stay strictly in the Booth editor without sounding in the song or export).
+  if (options.scope === "song" && booth && booth.clips.length > 0) {
+    const barDurationSec = 16 * stepDurationSec;
+    const boothClipById = new Map(booth.clips.map((c) => [c.id, c]));
+
+    for (const songClip of snapshot.songClips) {
+      if (songClip.kind !== "booth" || !songClip.boothClipId) continue;
+      if (songClip.startBar * 16 >= totalSteps) continue;
+
+      const boothClip = boothClipById.get(songClip.boothClipId);
+      if (!boothClip) continue;
+
+      const buffer = booth.buffers.get(boothClip.id);
+      if (!buffer) continue;
+
+      const startSec = songClip.startBar * barDurationSec + Math.max(0, boothClip.startOffsetSec);
+      engine.triggerBoothClip(buffer, boothClip, startSec);
     }
   }
 

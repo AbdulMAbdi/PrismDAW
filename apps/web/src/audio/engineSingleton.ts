@@ -3,8 +3,9 @@ import {
     isPercussionChannel,
     resolveChannelPatternVolume,
 } from "@prismdaw/shared";
-import type { AudioFrequencyBands, Channel, Pattern } from "@prismdaw/shared";
+import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
+import { computeBoothAudibleDurationSec, getBoothBuffer } from "./boothCapture";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
     LookaheadScheduler,
@@ -18,9 +19,60 @@ let synth: SynthEngine | null = null;
 let scheduler: LookaheadScheduler | null = null;
 let audioAnalyser: AudioAnalyser | null = null;
 let songStepCounter = 0;
+let lastSubscribedPlaybackMode: string | null = null;
+let unsubscribeModeWatcher: (() => void) | null = null;
 
 // Queue of scheduled steps waiting for AudioContext.currentTime to catch up
 const visualQueue: ScheduledStepEvent[] = [];
+// Transport-scheduled Booth clips (stopped on transport pause/stop/seek)
+const activeBoothSources = new Set<AudioBufferSourceNode>();
+// Isolated Booth editor preview source (never touches LookaheadScheduler or transport state)
+let activeBoothPreviewSource: AudioBufferSourceNode | null = null;
+
+function trackBoothSource(source: AudioBufferSourceNode | null): void {
+    if (!source) return;
+    activeBoothSources.add(source);
+    source.onended = () => {
+        activeBoothSources.delete(source);
+    };
+}
+
+export function stopActiveBoothSources(): void {
+    for (const source of activeBoothSources) {
+        try {
+            source.stop();
+        } catch {
+            // Ignore already-stopped AudioBufferSourceNodes
+        }
+        try {
+            source.disconnect();
+        } catch {
+            // Ignore already-disconnected nodes
+        }
+    }
+    activeBoothSources.clear();
+}
+
+export function stopBoothPreview(): void {
+    if (!activeBoothPreviewSource) return;
+    const source = activeBoothPreviewSource;
+    activeBoothPreviewSource = null;
+    try {
+        source.onended = null;
+        source.stop();
+    } catch {
+        // Ignore already-stopped AudioBufferSourceNodes
+    }
+    try {
+        source.disconnect();
+    } catch {
+        // Ignore already-disconnected nodes
+    }
+}
+
+export function getAudioCurrentTime(): number {
+    return audioCtx?.currentTime ?? 0;
+}
 
 const SILENT_BANDS: Readonly<AudioFrequencyBands> = Object.freeze({
     bass: 0,
@@ -29,6 +81,49 @@ const SILENT_BANDS: Readonly<AudioFrequencyBands> = Object.freeze({
 });
 
 let rafId: number | null = null;
+
+/**
+ * Schedules any SongGrid-placed Booth clips (`kind === "booth"`) whose `startBar` matches
+ * `effectiveStep / 16` on the exact downbeat (`effectiveStep % 16 === 0`).
+ * Unplaced Booth takes stay strictly in the Booth editor and are never scheduled here.
+ */
+export function scheduleSongBoothClipsAtStep(
+    engine: Pick<SynthEngine, "triggerBoothClip">,
+    songClips: readonly SongClip[],
+    boothClips: readonly BoothClip[],
+    effectiveStep: number,
+    eventTime: number,
+    resolveBuffer: (clipId: string) => AudioBuffer | undefined = getBoothBuffer,
+): AudioBufferSourceNode[] {
+    if (effectiveStep < 0 || effectiveStep % 16 !== 0 || boothClips.length === 0) {
+        return [];
+    }
+
+    const effectiveBar = Math.floor(effectiveStep / 16);
+    const triggered: AudioBufferSourceNode[] = [];
+
+    for (const songClip of songClips) {
+        if (
+            songClip.kind !== "booth" ||
+            songClip.startBar !== effectiveBar ||
+            !songClip.boothClipId
+        ) {
+            continue;
+        }
+        const boothClip = boothClips.find((c) => c.id === songClip.boothClipId);
+        if (!boothClip) continue;
+        const buffer = resolveBuffer(boothClip.id);
+        if (!buffer) continue;
+
+        const startAt = eventTime + Math.max(0, boothClip.startOffsetSec);
+        const source = engine.triggerBoothClip(buffer, boothClip, startAt);
+        if (source) {
+            triggered.push(source);
+        }
+    }
+
+    return triggered;
+}
 
 function resetSongPlayback() {
     songStepCounter = 0;
@@ -213,7 +308,7 @@ export function getAudioEngine(): {
         const loop = new LookaheadScheduler(
             ctx,
             (event) => {
-                const { transport, patterns, songClips, channels } = useJamStore.getState();
+                const { transport, patterns, songClips, channels, boothClips } = useJamStore.getState();
                 if (!transport.isPlaying) return;
 
                 const stepDurationSec = secondsPerSixteenth(transport.bpm);
@@ -228,6 +323,7 @@ export function getAudioEngine(): {
 
                     if (!transport.loopEnabled && songStepCounter >= totalSongSteps) {
                         loop.stop();
+                        stopActiveBoothSources();
                         stopVisualSyncLoop();
                         resetSongPlayback();
                         useJamStore.getState().stopTransport();
@@ -243,13 +339,28 @@ export function getAudioEngine(): {
                         useJamStore.getState().setSongBar(effectiveBar);
                     }
 
+                    // Trigger ONLY SongGrid-placed Booth clips aligned to the start of this bar
+                    const triggeredBoothSources = scheduleSongBoothClipsAtStep(
+                        engine,
+                        songClips,
+                        boothClips,
+                        effectiveStep,
+                        event.time,
+                    );
+                    for (const source of triggeredBoothSources) {
+                        trackBoothSource(source);
+                    }
+
                     const activeClips = songClips.filter(
                         (clip) =>
+                            clip.kind !== "booth" &&
+                            Boolean(clip.patternId) &&
                             effectiveBar >= clip.startBar &&
                             effectiveBar < clip.startBar + clip.lengthBars,
                     );
 
                     for (const clip of activeClips) {
+                        if (!clip.patternId) continue;
                         const pattern = patterns[clip.patternId];
                         if (!pattern) continue;
 
@@ -275,6 +386,9 @@ export function getAudioEngine(): {
 
                     songStepCounter += 1;
                 } else {
+                    if (activeBoothSources.size > 0) {
+                        stopActiveBoothSources();
+                    }
                     songStepCounter = 0;
                     if (transport.songBar !== 0) {
                         useJamStore.getState().setSongBar(0);
@@ -318,15 +432,47 @@ export function getAudioEngine(): {
         synth = engine;
         scheduler = loop;
         audioAnalyser = analyser;
+
+        // Immediately stop any active live Booth sources if the user switches away from Song mode
+        if (!unsubscribeModeWatcher) {
+            const initialTransport = useJamStore.getState().transport;
+            lastSubscribedPlaybackMode = initialTransport.playbackMode ?? initialTransport.mode;
+            unsubscribeModeWatcher = useJamStore.subscribe((state) => {
+                const nextMode = state.transport.playbackMode ?? state.transport.mode;
+                if (lastSubscribedPlaybackMode === "song" && nextMode !== "song") {
+                    stopActiveBoothSources();
+                }
+                lastSubscribedPlaybackMode = nextMode;
+            });
+        }
     }
 
     return { audioCtx, synth, scheduler, analyser: audioAnalyser };
 }
 
+export async function startTransportPlayback(): Promise<number> {
+    const { audioCtx: ctx, scheduler: loop } = getAudioEngine();
+
+    if (ctx.state !== "running") {
+        await ctx.resume();
+    }
+
+    const isCurrentlyPlaying = useJamStore.getState().transport.isPlaying;
+    if (!isCurrentlyPlaying) {
+        // Flip isPlaying BEFORE loop.start() so LookaheadScheduler's synchronous first tick
+        // (Step 0 / Bar 1) is never skipped.
+        useJamStore.getState().togglePlay();
+        loop.start();
+        startVisualSyncLoop();
+    }
+
+    return ctx.currentTime;
+}
+
 export async function toggleTransportPlayback(): Promise<void> {
     const { audioCtx: ctx, scheduler: loop } = getAudioEngine();
 
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running") {
         await ctx.resume();
     }
 
@@ -336,15 +482,17 @@ export async function toggleTransportPlayback(): Promise<void> {
         return;
     }
 
+    // Flip isPlaying BEFORE loop.start() so Step 0 / Bar 1 triggers immediately on pass 1.
+    useJamStore.getState().togglePlay();
     loop.start();
     startVisualSyncLoop();
-    useJamStore.getState().togglePlay();
 }
 
 export function pauseTransportPlayback(): void {
     if (scheduler) {
         scheduler.pause();
     }
+    stopActiveBoothSources();
     stopVisualSyncLoop();
     useJamStore.getState().pauseTransport();
 }
@@ -353,9 +501,52 @@ export function stopTransportPlayback(): void {
     if (scheduler) {
         scheduler.stop();
     }
+    stopActiveBoothSources();
     stopVisualSyncLoop();
     resetSongPlayback();
     useJamStore.getState().stopTransport();
+}
+
+export async function startBoothPreview(
+    clip: BoothClip,
+    startElapsedSec = 0,
+): Promise<{ startedAtAudioTime: number; audibleDurationSec: number } | null> {
+    const buffer = getBoothBuffer(clip.id);
+    if (!buffer) return null;
+
+    const { audioCtx: ctx, synth: engine } = getAudioEngine();
+    if (ctx.state !== "running") {
+        await ctx.resume();
+    }
+
+    stopBoothPreview();
+
+    const audibleDurationSec = computeBoothAudibleDurationSec(clip);
+    if (audibleDurationSec <= 0.005) return null;
+
+    const safeRate = Number.isFinite(clip.playbackRate)
+        ? Math.max(0.5, Math.min(1.5, clip.playbackRate))
+        : 1;
+    const clampedElapsed = Math.max(0, Math.min(audibleDurationSec, startElapsedSec));
+    const bufferOffsetSec = clampedElapsed * safeRate;
+    const startAt = ctx.currentTime + 0.01;
+
+    const source = engine.triggerBoothClip(buffer, clip, startAt, bufferOffsetSec);
+    if (!source) return null;
+
+    activeBoothPreviewSource = source;
+    source.onended = () => {
+        if (activeBoothPreviewSource === source) {
+            activeBoothPreviewSource = null;
+        }
+    };
+
+    return { startedAtAudioTime: startAt, audibleDurationSec };
+}
+
+export async function auditionBoothClip(clip: BoothClip): Promise<boolean> {
+    const result = await startBoothPreview(clip, 0);
+    return result !== null;
 }
 
 export function setTransportBpm(bpm: number): void {
@@ -372,6 +563,7 @@ export function seekTransport(step: number): void {
 
     // Clear queued visual ticks so the playhead snaps immediately to the sought step
     visualQueue.length = 0;
+    stopActiveBoothSources();
 
     if (mode === "song") {
         songStepCounter = safeStep;

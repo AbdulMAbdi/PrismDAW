@@ -9,6 +9,7 @@ import {
   stopTransportPlayback,
   toggleTransportPlayback,
 } from "@/audio/engineSingleton";
+import { getAllBoothBuffers } from "@/audio/boothCapture";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
@@ -295,7 +296,10 @@ export function TransportBar({ roomId }: { roomId: string }) {
         bitDepth: exportBitDepth,
       };
 
-      const wavBlob = await renderProjectToWav(snapshot, options);
+      const wavBlob = await renderProjectToWav(snapshot, options, {
+        clips: useJamStore.getState().boothClips,
+        buffers: getAllBoothBuffers(),
+      });
       const safeRoom = sanitizeFilenameSegment(roomId);
       const filename = `prismdaw-${safeRoom}-${exportScope}-${Math.round(bpm)}bpm-${exportBitDepth}bit.wav`;
 
