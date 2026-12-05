@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@theme inline {
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-display: var(--font-display), var(--font-sans), ui-sans-serif, sans-serif;
+}
+
 :root,
 [data-theme="obsidian"] {
   color-scheme: dark;

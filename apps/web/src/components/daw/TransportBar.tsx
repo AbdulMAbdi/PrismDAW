@@ -354,10 +354,10 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 <Image
                   src="/prism-logo.svg"
                   alt="Prism Studio"
-                  width={64}
-                  height={36}
+                  width={112}
+                  height={28}
                   priority
-                  className="h-6 w-auto shrink-0 object-contain drop-shadow-[0_0_8px_rgba(56,189,248,0.28)] sm:h-7"
+                  className="h-6 w-auto shrink-0 object-contain sm:h-7"
                 />
               </Link>
               <span className="max-w-[110px] truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] sm:max-w-none">

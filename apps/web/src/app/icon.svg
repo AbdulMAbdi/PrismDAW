@@ -1,21 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Prism Studio icon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Prism icon">
   <defs>
-    <linearGradient id="satinSpectrum" x1="18%" y1="6%" x2="84%" y2="94%">
-      <stop offset="0%" stop-color="#F8FAFC" />
-      <stop offset="16%" stop-color="#E2E8F0" />
-      <stop offset="34%" stop-color="#BAE6FD" />
-      <stop offset="52%" stop-color="#38BDF8" />
-      <stop offset="72%" stop-color="#2563EB" />
-      <stop offset="88%" stop-color="#4338CA" />
-      <stop offset="100%" stop-color="#581C87" />
+    <linearGradient id="g-p" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5CE8FF"/>
+      <stop offset="50%" stop-color="#209CF5"/>
+      <stop offset="100%" stop-color="#1A42C8"/>
     </linearGradient>
-    <linearGradient id="hairlineRim" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
-      <stop offset="45%" stop-color="#E0F2FE" stop-opacity="0.8" />
-      <stop offset="100%" stop-color="#3B0764" stop-opacity="0.9" />
+    <linearGradient id="g-beam" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#7CF0FF"/>
+      <stop offset="55%" stop-color="#9B6BFF"/>
+      <stop offset="100%" stop-color="#FFAE38"/>
     </linearGradient>
   </defs>
-
-  <path fill="url(#satinSpectrum)" stroke="url(#hairlineRim)" stroke-width="1.4" stroke-linejoin="miter" fill-rule="evenodd" d="M 24 114 L 49 14 L 84 14 C 107 14, 117 29, 111 48 C 106 65, 91 74, 71 74 L 55 74 L 45 114 Z
-       M 62 30 L 79 30 C 89 30, 92 37, 89 46 C 87 53, 81 58, 72 58 L 55 58 Z" />
+  <path fill="url(#g-p)" fill-rule="evenodd" d="M36 12h36c24 0 38 13 38 32 0 19-14 32-38 32H54v40H30L36 12zm22 18l-4 28h16c12 0 20-6 20-14s-8-14-20-14H58z"/>
+  <polygon fill="#DDF9FF" fill-opacity="0.35" points="36,12 66,44 30,116"/>
+  <polygon fill="#091B66" fill-opacity="0.28" points="36,12 90,44 66,44"/>
+  <polygon fill="url(#g-beam)" fill-opacity="0.85" points="54,44 88,36 88,52"/>
+  <g fill="url(#g-beam)">
+    <rect x="57" y="38" width="3" height="12" rx="1.5"/>
+    <rect x="63" y="33" width="3.5" height="22" rx="1.75"/>
+    <rect x="69.5" y="29" width="4" height="30" rx="2"/>
+    <rect x="76.5" y="34" width="3.5" height="20" rx="1.75"/>
+    <rect x="82.5" y="39" width="3" height="10" rx="1.5"/>
+  </g>
 </svg>

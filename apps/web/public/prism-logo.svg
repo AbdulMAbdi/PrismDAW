@@ -1,83 +1,85 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" role="img" aria-label="Prism Studio logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" role="img" aria-label="Prism logo">
   <defs>
-    
-    <linearGradient id="pMetal" x1="18%" y1="6%" x2="72%" y2="96%">
-      <stop offset="0%" stop-color="#F8FAFC" />
-      <stop offset="16%" stop-color="#E2E8F0" />
-      <stop offset="32%" stop-color="#BAE6FD" />
-      <stop offset="48%" stop-color="#38BDF8" />
-      <stop offset="68%" stop-color="#2563EB" />
-      <stop offset="84%" stop-color="#4338CA" />
-      <stop offset="100%" stop-color="#581C87" />
+    <linearGradient id="prism-blue-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6BE8FF" />
+      <stop offset="42%" stop-color="#22A8F5" />
+      <stop offset="100%" stop-color="#1E4CD8" />
     </linearGradient>
 
-    
-    <radialGradient id="pSheen" cx="46%" cy="22%" r="62%" fx="50%" fy="14%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72" />
-      <stop offset="30%" stop-color="#E0F2FE" stop-opacity="0.22" />
-      <stop offset="62%" stop-color="#38BDF8" stop-opacity="0.12" />
-      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.22" />
-    </radialGradient>
-
-    
-    <linearGradient id="pRim" x1="15%" y1="0%" x2="85%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="35%" stop-color="#E0F2FE" />
-      <stop offset="65%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#3B0764" />
+    <linearGradient id="prism-facet-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D8FBFF" stop-opacity="0.72" />
+      <stop offset="65%" stop-color="#5CE1FF" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1E4CD8" stop-opacity="0" />
     </linearGradient>
 
-    
-    <linearGradient id="rismFill" gradientUnits="userSpaceOnUse" x1="0" y1="164" x2="0" y2="238">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="22%" stop-color="#E0F2FE" />
-      <stop offset="48%" stop-color="#38BDF8" />
-      <stop offset="74%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#6B21A8" />
+    <linearGradient id="prism-facet-shadow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0E2E96" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#081A5E" stop-opacity="0.42" />
     </linearGradient>
 
-    
-    <linearGradient id="rismOutline" gradientUnits="userSpaceOnUse" x1="0" y1="164" x2="0" y2="238">
-      <stop offset="0%" stop-color="#334155" />
-      <stop offset="50%" stop-color="#1E1B4B" />
-      <stop offset="100%" stop-color="#3B0764" />
+    <linearGradient id="luminous-rim" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#B8F6FF" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#7EE8FF" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#4DA6FF" stop-opacity="0.8" />
     </linearGradient>
 
-    <clipPath id="pClip">
-      <path fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
-           M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
-    </clipPath>
+    <linearGradient id="refraction-beam" x1="0%" y1="20%" x2="100%" y2="75%">
+      <stop offset="0%" stop-color="#6BE8FF" stop-opacity="0.95" />
+      <stop offset="52%" stop-color="#9B6BFF" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#FFB347" stop-opacity="0.85" />
+    </linearGradient>
+
+    <linearGradient id="eq-cyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9EF4FF" />
+      <stop offset="50%" stop-color="#22B8F8" />
+      <stop offset="100%" stop-color="#1D55DF" />
+    </linearGradient>
+
+    <linearGradient id="eq-violet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#D19EFF" />
+      <stop offset="50%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#4C1D95" />
+    </linearGradient>
+
+    <linearGradient id="eq-amber" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFE082" />
+      <stop offset="50%" stop-color="#FF9E2C" />
+      <stop offset="100%" stop-color="#D95D00" />
+    </linearGradient>
   </defs>
 
-  
-  <g>
-    <path fill="url(#pMetal)" fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
-         M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
-    <rect x="20" y="28" width="220" height="210" fill="url(#pSheen)" clip-path="url(#pClip)" />
-    <path fill="none" stroke="url(#pRim)" stroke-width="3.2" stroke-linejoin="miter" fill-rule="evenodd" d="M 26 232 L 84 34 L 162 34 C 216 34, 236 66, 226 108 C 217 142, 188 158, 144 158 L 100 158 L 78 232 Z
-         M 116 68 L 154 68 C 174 68, 180 82, 175 100 C 171 114, 160 122, 144 122 L 100 122 Z" />
-  </g>
-
-  
-  <g fill="url(#rismFill)" stroke="url(#rismOutline)" stroke-width="3.2" stroke-linejoin="round">
-    
-    <path d="M 166 236 L 166 166 L 181 166 L 181 178 C 187 168, 196 164, 211 166 L 209 179 C 196 177, 184 182, 181 196 L 181 236 Z" />
-
-    
-    <g stroke-width="2.2">
-      <rect x="214" y="195" width="4" height="12" rx="2" />
-      <rect x="222" y="182" width="4.5" height="38" rx="2.25" />
-      <rect x="230.5" y="164" width="4.8" height="74" rx="2.4" />
-      <path d="M 243 138 L 246 201 L 243 262 L 240 201 Z" />
-      <rect x="250.7" y="164" width="4.8" height="74" rx="2.4" />
-      <rect x="259.5" y="182" width="4.5" height="38" rx="2.25" />
-      <rect x="268" y="195" width="4" height="12" rx="2" />
+  <g id="prism-wordmark">
+    <g id="letter-P">
+      <path d="M 38 28 L 96 28 C 125 28 144 45 144 71 C 144 97 125 114 96 114 L 64 114 L 64 138 L 38 138 Z M 64 49 L 64 93 L 93 93 C 108 93 117 85 117 71 C 117 57 108 49 93 49 Z" fill="url(#prism-blue-grad)" stroke="url(#luminous-rim)" stroke-width="1.5" fill-rule="evenodd" />
+      <polygon points="38,28 92,71 38,138" fill="url(#prism-facet-light)" />
+      <polygon points="38,28 117,71 92,71" fill="url(#prism-facet-shadow)" />
+      <line x1="38" y1="28" x2="92" y2="71" stroke="#E6FCFF" stroke-width="1.8" stroke-opacity="0.85" />
+      <line x1="92" y1="71" x2="38" y2="138" stroke="#9BEFFF" stroke-width="1.6" stroke-opacity="0.7" />
+      <line x1="92" y1="71" x2="124" y2="71" stroke="#FFFFFF" stroke-width="1.7" stroke-opacity="0.75" />
     </g>
 
-    
-    <path d="M 336 172 L 330 184 C 321 178, 311 176, 303 177 C 296 178, 293 181, 294 185 C 295 189, 300 191, 311 193 C 329 196, 340 202, 340 215 C 340 229, 326 238, 306 238 C 294 238, 284 235, 277 230 L 283 219 C 290 224, 299 226, 308 226 C 318 226, 324 222, 324 216 C 324 211, 319 208, 307 206 C 289 203, 279 197, 279 185 C 279 172, 291 164, 309 164 C 320 164, 329 167, 336 172 Z" />
+    <path id="letter-r" d="M 164 56 L 188 56 L 188 68 C 194 59 204 54 217 54 C 222 54 226 55 229 56 L 229 80 C 225 78.5 220 78 214 78 C 198 78 189 86 189 102 L 189 138 L 164 138 Z" fill="url(#prism-blue-grad)" stroke="url(#luminous-rim)" stroke-width="1.4" />
 
-    
-    <path d="M 354 236 L 354 166 L 369 166 L 369 176 C 375 167, 384 164, 394 164 C 403 164, 410 168, 414 176 C 420 167, 429 164, 440 164 C 453 164, 462 173, 462 188 L 462 236 L 447 236 L 447 190 C 447 181, 441 177, 433 177 C 424 177, 416 182, 416 193 L 416 236 L 401 236 L 401 190 C 401 181, 395 177, 387 177 C 378 177, 369 182, 369 193 L 369 236 Z" />
+    <g id="refracted-beam">
+      <polygon points="92,71 296,86 296,95" fill="url(#refraction-beam)" opacity="0.88" />
+      <line x1="92" y1="71" x2="296" y2="62" stroke="#7CEBFF" stroke-width="2.1" stroke-opacity="0.8" />
+      <line x1="92" y1="71" x2="296" y2="112" stroke="#FFB84D" stroke-width="2" stroke-opacity="0.75" />
+      <circle cx="92" cy="71" r="3" fill="#FFFFFF" />
+    </g>
+
+    <g id="soundwave-i">
+      <rect x="256" y="82" width="4.5" height="30" rx="2.25" fill="url(#eq-cyan)" />
+      <rect x="265.5" y="68" width="5" height="58" rx="2.5" fill="url(#eq-cyan)" />
+      <rect x="276" y="52" width="5.5" height="90" rx="2.75" fill="url(#eq-cyan)" />
+      <rect x="287" y="24" width="6.5" height="122" rx="3.25" fill="url(#eq-cyan)" />
+      <rect x="287" y="84" width="6.5" height="62" rx="3.25" fill="url(#eq-violet)" opacity="0.85" />
+      <rect x="299" y="54" width="5.5" height="86" rx="2.75" fill="url(#eq-violet)" />
+      <rect x="309.5" y="69" width="5" height="56" rx="2.5" fill="url(#eq-amber)" />
+      <rect x="319" y="83" width="4.5" height="28" rx="2.25" fill="url(#eq-amber)" />
+    </g>
+
+    <path id="letter-s" d="M 342 128 L 354 110 C 363 117 374 121 386 121 C 396 121 402 117 402 111 C 402 105 395 103 381 100 C 361 96 346 90 346 77 C 346 62 361 54 383 54 C 399 54 412 58 421 65 L 410 82 C 402 77 392 74 382 74 C 373 74 369 77 369 81 C 369 87 377 89 390 92 C 410 96 426 102 426 116 C 426 131 410 140 385 140 C 367 140 352 135 342 128 Z" fill="url(#prism-blue-grad)" stroke="url(#luminous-rim)" stroke-width="1.4" />
+
+    <path id="letter-m" d="M 446 56 L 470 56 L 470 67 C 476 59 486 54 499 54 C 512 54 521 59 525 69 C 532 59 543 54 556 54 C 577 54 590 67 590 90 L 590 138 L 565 138 L 565 93 C 565 81 558 76 547 76 C 536 76 529 82 529 94 L 529 138 L 505 138 L 505 93 C 505 81 498 76 487 76 C 476 76 470 82 470 94 L 470 138 L 446 138 Z" fill="url(#prism-blue-grad)" stroke="url(#luminous-rim)" stroke-width="1.4" />
   </g>
 </svg>
