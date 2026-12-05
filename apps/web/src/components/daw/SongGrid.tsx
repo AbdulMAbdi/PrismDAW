@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { DEFAULT_SONG_TITLE, getSongDisplayTitle } from "@prismdaw/shared";
 import type { PlaybackMode } from "@prismdaw/shared";
 import { seekTransport } from "@/audio/engineSingleton";
 import { useJamStore } from "@/store/useJamStore";
@@ -9,6 +11,8 @@ const MIN_SONG_BARS = 16;
 const MAX_SONG_BARS = 256;
 
 export function SongGrid() {
+  const songTitle = useJamStore((s) => s.songTitle);
+  const renameSong = useJamStore((s) => s.renameSong);
   const songClips = useJamStore((s) => s.songClips);
   const patterns = useJamStore((s) => s.patterns);
   const playbackMode = useJamStore((s) => s.transport.playbackMode);
@@ -19,6 +23,30 @@ export function SongGrid() {
   const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
   const upsertSongClip = useJamStore((s) => s.upsertSongClip);
   const deleteSongClip = useJamStore((s) => s.deleteSongClip);
+
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState("");
+
+  const displaySongTitle = getSongDisplayTitle(songTitle ?? DEFAULT_SONG_TITLE);
+
+  const beginTitleRename = () => {
+    setIsEditingTitle(true);
+    setDraftTitle(displaySongTitle);
+  };
+
+  const commitTitleRename = () => {
+    const nextTitle = getSongDisplayTitle(draftTitle);
+    if (nextTitle !== displaySongTitle) {
+      renameSong(nextTitle);
+    }
+    setIsEditingTitle(false);
+    setDraftTitle("");
+  };
+
+  const cancelTitleRename = () => {
+    setIsEditingTitle(false);
+    setDraftTitle("");
+  };
 
   const maxClipEndBar = songClips.reduce(
     (max, clip) => Math.max(max, clip.startBar + clip.lengthBars),
@@ -62,11 +90,46 @@ export function SongGrid() {
     <section className="daw-panel min-w-0 rounded-xl p-3 sm:p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          {/* TODO(ui): add click-to-rename inline <input> for songTitle wired to renameSong(title).
-              Guard global keyboard shortcuts (e.g. Spacebar play/pause) whenever an <input> is focused. */}
-          <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
-            Song Grid
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-bold tracking-wider text-[var(--text-primary)] uppercase">
+              Song Grid
+            </h2>
+            <span className="text-[var(--text-muted)]">&middot;</span>
+            {isEditingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                maxLength={48}
+                aria-label="Song title"
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onBlur={commitTitleRename}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitTitleRename();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelTitleRename();
+                  }
+                }}
+                className="w-44 rounded border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={beginTitleRename}
+                title="Click to rename song"
+                className="group flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)]"
+              >
+                <span>{displaySongTitle}</span>
+                <span className="text-[10px] text-[var(--text-muted)] opacity-60 transition group-hover:opacity-100">
+                  ✎
+                </span>
+              </button>
+            )}
+          </div>
           <p className="text-xs text-[var(--text-muted)]">
             Auto-expanding arrangement timeline ({totalBars} bars, cap {MAX_SONG_BARS}) &middot;{" "}
             {songClips.length} clip(s)

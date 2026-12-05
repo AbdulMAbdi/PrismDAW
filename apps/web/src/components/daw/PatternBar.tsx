@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useJamStore } from "@/store/useJamStore";
 
 const PATTERN_BAR_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -10,10 +11,33 @@ export function PatternBar() {
   const createPattern = useJamStore((s) => s.createPattern);
   const selectPattern = useJamStore((s) => s.selectPattern);
   const setPatternLength = useJamStore((s) => s.setPatternLength);
+  const renamePattern = useJamStore((s) => s.renamePattern);
+
+  const [editingPatternId, setEditingPatternId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
 
   const patternList = Object.values(patterns);
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   const activeLengthSteps = activePattern?.lengthSteps ?? 16;
+
+  const beginRename = (patternId: string, currentName: string) => {
+    setEditingPatternId(patternId);
+    setDraftName(currentName);
+  };
+
+  const commitRename = (patternId: string, fallbackName: string) => {
+    const trimmed = draftName.trim();
+    if (trimmed && trimmed !== fallbackName) {
+      renamePattern(patternId, trimmed);
+    }
+    setEditingPatternId(null);
+    setDraftName("");
+  };
+
+  const cancelRename = () => {
+    setEditingPatternId(null);
+    setDraftName("");
+  };
 
   const handlePatternLengthChange = (nextLengthSteps: number) => {
     if (!activePatternId || !activePattern) return;
@@ -49,15 +73,51 @@ export function PatternBar() {
         </span>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* TODO(ui): add click-to-rename inline <input> on pattern tabs wired to renamePattern(pattern.id, nextName).
-              Guard global keyboard shortcuts (e.g. Spacebar play/pause) whenever an <input> is focused. */}
           {patternList.map((pattern) => {
             const isActive = pattern.id === activePatternId;
+            const isEditing = editingPatternId === pattern.id;
+
+            if (isEditing) {
+              return (
+                <div
+                  key={pattern.id}
+                  style={{
+                    borderColor: pattern.color,
+                    backgroundColor: `${pattern.color}24`,
+                  }}
+                  className="flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs"
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: pattern.color }}
+                  />
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={48}
+                    aria-label={`Rename ${pattern.name}`}
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onBlur={() => commitRename(pattern.id, pattern.name)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitRename(pattern.id, pattern.name);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelRename();
+                      }
+                    }}
+                    className="w-28 rounded bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                  />
+                </div>
+              );
+            }
+
             return (
-              <button
+              <div
                 key={pattern.id}
-                type="button"
-                onClick={() => selectPattern(pattern.id)}
                 style={
                   isActive
                     ? {
@@ -66,17 +126,37 @@ export function PatternBar() {
                     }
                     : undefined
                 }
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${isActive
+                className={`group flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${isActive
                   ? "text-[var(--text-primary)] shadow-sm"
                   : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   }`}
               >
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: pattern.color }}
-                />
-                <span>{pattern.name}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => selectPattern(pattern.id)}
+                  onDoubleClick={() => beginRename(pattern.id, pattern.name)}
+                  title={`${pattern.name} (double-click to rename)`}
+                  className="flex items-center gap-1.5 text-left"
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: pattern.color }}
+                  />
+                  <span>{pattern.name}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    beginRename(pattern.id, pattern.name);
+                  }}
+                  aria-label={`Rename ${pattern.name}`}
+                  title="Rename pattern"
+                  className="ml-0.5 rounded px-1 text-[10px] text-[var(--text-muted)] opacity-60 transition hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                >
+                  ✎
+                </button>
+              </div>
             );
           })}
         </div>

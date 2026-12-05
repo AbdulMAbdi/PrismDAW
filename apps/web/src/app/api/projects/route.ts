@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
+import { normalizeRoomSnapshot } from "@prismdaw/shared";
 import type {
   RoomSnapshot,
   SavedProjectRecord,
@@ -114,10 +115,10 @@ export async function POST(
 
   try {
     const db = getPersistenceClient();
-    const normalizedSnapshot: RoomSnapshot = {
+    const normalizedSnapshot: RoomSnapshot = normalizeRoomSnapshot({
       ...body.snapshot,
       roomId,
-    };
+    });
 
     const [inserted] = await db
       .insert(schema.savedProjects)

@@ -78,6 +78,7 @@ export interface Pattern {
   stepsByChannel: Record<string, Step[]>;
   notesByChannel: Record<string, PianoNote[]>;
   reverbByChannel: Record<string, number>;
+  volumeByChannel?: Record<string, number>;
   lockedByUserId: string | null;
 }
 

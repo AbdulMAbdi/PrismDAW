@@ -1,3 +1,4 @@
+import { resolveChannelPatternVolume } from "@prismdaw/shared";
 import type {
   Channel,
   Pattern,
@@ -35,12 +36,13 @@ function schedulePercussion(
   channel: Channel,
   timeSec: number,
   velocity: number,
+  channelVolume: number,
   reverbSend: number,
 ): void {
-  const gain = Math.max(0, Math.min(1, velocity * (channel.volume ?? 1)));
+  const gain = Math.max(0, Math.min(1, velocity * channelVolume));
   if (gain <= 0) return;
 
-  switch (channel.id) {
+  switch (channel.kind) {
     case "kick":
       engine.triggerKick(timeSec, gain, reverbSend);
       break;
@@ -61,15 +63,16 @@ function scheduleMelodicNote(
   note: PianoNote,
   timeSec: number,
   stepDurationSec: number,
+  channelVolume: number,
   reverbSend: number,
 ): void {
-  const gain = Math.max(0, Math.min(1, note.velocity * (channel.volume ?? 1)));
+  const gain = Math.max(0, Math.min(1, note.velocity * channelVolume));
   if (gain <= 0) return;
 
   const baseDuration = Math.max(1, note.durationSteps) * stepDurationSec;
   const freqHz = midiToFrequency(note.midi);
 
-  switch (channel.id) {
+  switch (channel.kind) {
     case "synth":
       engine.triggerSynthNote(timeSec, freqHz, baseDuration, gain, reverbSend);
       break;
@@ -96,21 +99,30 @@ function schedulePatternStep(
   for (const [channelId, channel] of Object.entries(snapshot.channels)) {
     if (!audibleChannels.has(channelId)) continue;
 
+    const channelVolume = resolveChannelPatternVolume(pattern, channel);
     const reverbSend = pattern.reverbByChannel?.[channelId] ?? 0;
 
-    if (PERCUSSION_CHANNELS.has(channelId)) {
+    if (PERCUSSION_CHANNELS.has(channel.kind)) {
       const step = pattern.stepsByChannel[channelId]?.[localStep];
       if (step?.active) {
-        schedulePercussion(engine, channel, timeSec, step.velocity, reverbSend);
+        schedulePercussion(engine, channel, timeSec, step.velocity, channelVolume, reverbSend);
       }
       continue;
     }
 
-    if (MELODIC_CHANNELS.has(channelId)) {
+    if (MELODIC_CHANNELS.has(channel.kind)) {
       const notes = pattern.notesByChannel[channelId] ?? [];
       for (const note of notes) {
         if (note.startStep === localStep) {
-          scheduleMelodicNote(engine, channel, note, timeSec, stepDurationSec, reverbSend);
+          scheduleMelodicNote(
+            engine,
+            channel,
+            note,
+            timeSec,
+            stepDurationSec,
+            channelVolume,
+            reverbSend,
+          );
         }
       }
     }

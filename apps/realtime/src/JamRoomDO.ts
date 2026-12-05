@@ -2,8 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import {
   createDefaultRoomSnapshot,
   createEmptySteps,
+  DEFAULT_CHANNEL_VOLUME,
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
+  resolveChannelPatternVolume,
 } from "@prismdaw/shared";
 import type {
   Channel,
@@ -51,12 +53,96 @@ const PRESENCE_COLORS = [
 ] as const;
 
 const MAX_CHAT_MESSAGES = 100;
+const MIN_CHANNELS = 1;
 const MAX_CHANNELS = 16;
 const MAX_NAME_LENGTH = 48;
 const MAX_SDP_LENGTH = 65_536;
 const MAX_ICE_CANDIDATE_LENGTH = 4_096;
 const ICE_RATE_WINDOW_MS = 1_000;
 const MAX_ICE_PER_WINDOW = 60;
+
+function clampUnit(value: unknown, fallback = 1): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(1, value))
+    : fallback;
+}
+
+function sanitizeLabel(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim().slice(0, MAX_NAME_LENGTH);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function normalizeChannel(raw: Channel, fallbackOrder: number): Channel {
+  return {
+    ...raw,
+    instrumentId: raw.instrumentId || raw.id,
+    name: sanitizeLabel(raw.name, raw.id),
+    volume: clampUnit(raw.volume, DEFAULT_CHANNEL_VOLUME),
+    reverbSend: clampUnit(raw.reverbSend, 0),
+    order:
+      typeof raw.order === "number" && Number.isFinite(raw.order)
+        ? Math.max(0, Math.floor(raw.order))
+        : fallbackOrder,
+  };
+}
+
+function normalizePatternChannels(
+  pattern: Pattern,
+  channels: Record<string, Channel>,
+): Pattern {
+  const nextSteps: Pattern["stepsByChannel"] = {};
+  const nextNotes: Pattern["notesByChannel"] = {};
+  const nextReverb: Pattern["reverbByChannel"] = {};
+  const nextVolume: Record<string, number> = {};
+
+  for (const [channelId, channel] of Object.entries(channels)) {
+    const existingSteps = pattern.stepsByChannel?.[channelId];
+    if (existingSteps && existingSteps.length === pattern.lengthSteps) {
+      nextSteps[channelId] = existingSteps;
+    } else if (existingSteps && existingSteps.length > pattern.lengthSteps) {
+      nextSteps[channelId] = existingSteps.slice(0, pattern.lengthSteps);
+    } else {
+      const base = existingSteps ?? [];
+      const extra = Array.from(
+        { length: Math.max(0, pattern.lengthSteps - base.length) },
+        (_, idx) => ({
+          index: base.length + idx,
+          active: false,
+          velocity: 0.85,
+        }),
+      );
+      nextSteps[channelId] = [...base, ...extra];
+    }
+
+    const existingNotes = pattern.notesByChannel?.[channelId] ?? [];
+    nextNotes[channelId] = existingNotes
+      .filter((n) => n.startStep < pattern.lengthSteps)
+      .map((n) => ({
+        ...n,
+        durationSteps: Math.max(
+          1,
+          Math.min(n.durationSteps, pattern.lengthSteps - n.startStep),
+        ),
+      }));
+
+    nextReverb[channelId] = clampUnit(pattern.reverbByChannel?.[channelId], 0);
+    nextVolume[channelId] = resolveChannelPatternVolume(
+      pattern,
+      channel,
+      DEFAULT_CHANNEL_VOLUME,
+    );
+  }
+
+  return {
+    ...pattern,
+    name: sanitizeLabel(pattern.name, `Pattern ${pattern.id}`),
+    stepsByChannel: nextSteps,
+    notesByChannel: nextNotes,
+    reverbByChannel: nextReverb,
+    volumeByChannel: nextVolume,
+  };
+}
 
 function createInitialRoomState(roomId = "default"): AuthoritativeRoomState {
   return {
@@ -79,27 +165,59 @@ export class JamRoomDO extends DurableObject<Env> {
     const stored = await this.ctx.storage.get<AuthoritativeRoomState>("roomState");
 
     if (stored) {
-      const hasChannels = Object.keys(stored.channels).length > 0;
-      const hasPatterns = Object.keys(stored.patterns).length > 0;
+      const rawChannels =
+        stored.channels && Object.keys(stored.channels).length > 0
+          ? stored.channels
+          : defaults.channels;
+
+      const normalizedChannels: Record<string, Channel> = {};
+      Object.entries(rawChannels).forEach(([id, ch], idx) => {
+        normalizedChannels[id] = normalizeChannel({ ...ch, id }, idx);
+      });
+
+      const rawPatterns =
+        stored.patterns && Object.keys(stored.patterns).length > 0
+          ? stored.patterns
+          : defaults.patterns;
+
+      const normalizedPatterns: Record<string, Pattern> = {};
+      for (const [id, pat] of Object.entries(rawPatterns)) {
+        normalizedPatterns[id] = normalizePatternChannels(
+          { ...pat, id },
+          normalizedChannels,
+        );
+      }
+
+      const activePatternId =
+        stored.transport?.activePatternId &&
+          normalizedPatterns[stored.transport.activePatternId]
+          ? stored.transport.activePatternId
+          : defaults.transport.activePatternId;
 
       this.roomState = {
         ...stored,
         roomId: stored.roomId || roomId,
         songTitle: getSongDisplayTitle(stored.songTitle),
         hostUserId: stored.hostUserId ?? null,
-        channels: hasChannels ? stored.channels : defaults.channels,
-        patterns: hasPatterns ? stored.patterns : defaults.patterns,
-        songClips: hasPatterns ? stored.songClips : defaults.songClips,
+        channels: normalizedChannels,
+        patterns: normalizedPatterns,
+        songClips: Array.isArray(stored.songClips) ? stored.songClips : defaults.songClips,
         transport: {
+          ...defaults.transport,
           ...stored.transport,
-          activePatternId:
-            stored.transport.activePatternId ?? defaults.transport.activePatternId,
+          activePatternId,
         },
+        shaderUniforms: {
+          ...defaults.shaderUniforms,
+          ...stored.shaderUniforms,
+        },
+        presence: Array.isArray(stored.presence) ? stored.presence : [],
+        chatMessages: Array.isArray(stored.chatMessages)
+          ? stored.chatMessages.slice(-MAX_CHAT_MESSAGES)
+          : [],
       };
 
-      if (!hasChannels || !hasPatterns) {
-        await this.ctx.storage.put("roomState", this.roomState);
-      }
+      await this.ctx.storage.put("roomState", this.roomState);
     } else {
       this.roomState = defaults;
       await this.ctx.storage.put("roomState", this.roomState);
@@ -264,13 +382,6 @@ export class JamRoomDO extends DurableObject<Env> {
     this.roomState.seq += 1;
     await this.ctx.storage.put("roomState", this.roomState);
 
-    console.log("[JamRoomDO] Socket connected:", {
-      roomId: this.roomState.roomId,
-      userId,
-      role,
-      presenceIds: this.roomState.presence.map((u) => u.userId),
-    });
-
     this.sendSnapshot(server);
 
     this.broadcast(
@@ -426,14 +537,18 @@ export class JamRoomDO extends DurableObject<Env> {
           });
           return;
         }
-        this.roomState.patterns[message.pattern.id] = message.pattern;
+        const normalized = normalizePatternChannels(
+          message.pattern,
+          this.roomState.channels,
+        );
+        this.roomState.patterns[normalized.id] = normalized;
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);
         this.broadcast({
           type: "PATTERN_UPSERT",
           seq: this.roomState.seq,
           senderId,
-          pattern: message.pattern,
+          pattern: normalized,
         });
         break;
       }
@@ -560,7 +675,7 @@ export class JamRoomDO extends DurableObject<Env> {
         const pattern = this.roomState.patterns[message.patternId];
         if (!pattern || !Number.isFinite(message.reverbSend)) return;
 
-        const clamped = Math.max(0, Math.min(1, message.reverbSend));
+        const clamped = clampUnit(message.reverbSend, 0);
         pattern.reverbByChannel = {
           ...(pattern.reverbByChannel ?? {}),
           [message.channelId]: clamped,
@@ -767,13 +882,6 @@ export class JamRoomDO extends DurableObject<Env> {
         const isSpeaking =
           message.isInVoice && !message.isMuted ? Boolean(message.isSpeaking) : false;
 
-        console.log("[JamRoomDO] VOICE_STATE_UPDATE:", {
-          senderId,
-          isInVoice: message.isInVoice,
-          isMuted: message.isMuted,
-          isSpeaking,
-        });
-
         this.roomState.presence = this.roomState.presence.map((u) =>
           u.userId === senderId
             ? {
@@ -843,34 +951,15 @@ export class JamRoomDO extends DurableObject<Env> {
           message.sdp.trim().length === 0 ||
           message.sdp.length > MAX_SDP_LENGTH
         ) {
-          console.warn("[JamRoomDO] Dropped invalid WEBRTC_OFFER:", {
-            senderId,
-            targetUserId: message.targetUserId,
-            isTargetPresent:
-              typeof message.targetUserId === "string"
-                ? this.isTargetPresent(message.targetUserId)
-                : false,
-            presenceIds: this.roomState.presence.map((u) => u.userId),
-          });
           return;
         }
 
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
-          console.log("[JamRoomDO] Relaying WEBRTC_OFFER:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
-            sdpLength: message.sdp.length,
-          });
           this.sendToSocket(target, {
             type: "WEBRTC_OFFER",
             fromUserId: senderId,
             sdp: message.sdp,
-          });
-        } else {
-          console.warn("[JamRoomDO] Target socket not found for WEBRTC_OFFER:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
           });
         }
         break;
@@ -884,34 +973,15 @@ export class JamRoomDO extends DurableObject<Env> {
           message.sdp.trim().length === 0 ||
           message.sdp.length > MAX_SDP_LENGTH
         ) {
-          console.warn("[JamRoomDO] Dropped invalid WEBRTC_ANSWER:", {
-            senderId,
-            targetUserId: message.targetUserId,
-            isTargetPresent:
-              typeof message.targetUserId === "string"
-                ? this.isTargetPresent(message.targetUserId)
-                : false,
-            presenceIds: this.roomState.presence.map((u) => u.userId),
-          });
           return;
         }
 
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
-          console.log("[JamRoomDO] Relaying WEBRTC_ANSWER:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
-            sdpLength: message.sdp.length,
-          });
           this.sendToSocket(target, {
             type: "WEBRTC_ANSWER",
             fromUserId: senderId,
             sdp: message.sdp,
-          });
-        } else {
-          console.warn("[JamRoomDO] Target socket not found for WEBRTC_ANSWER:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
           });
         }
         break;
@@ -925,30 +995,15 @@ export class JamRoomDO extends DurableObject<Env> {
           message.candidate.trim().length === 0 ||
           message.candidate.length > MAX_ICE_CANDIDATE_LENGTH
         ) {
-          console.warn("[JamRoomDO] Dropped invalid WEBRTC_ICE_CANDIDATE:", {
-            senderId,
-            targetUserId: message.targetUserId,
-            isTargetPresent:
-              typeof message.targetUserId === "string"
-                ? this.isTargetPresent(message.targetUserId)
-                : false,
-          });
           return;
         }
 
         if (!this.allowIceCandidate(senderId)) {
-          console.warn("[JamRoomDO] Rate-limited WEBRTC_ICE_CANDIDATE from:", senderId);
           return;
         }
 
         const target = this.findSocketByUserId(message.targetUserId);
         if (target) {
-          console.log("[JamRoomDO] Relaying WEBRTC_ICE_CANDIDATE:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
-            sdpMid: message.sdpMid,
-            sdpMLineIndex: message.sdpMLineIndex,
-          });
           this.sendToSocket(target, {
             type: "WEBRTC_ICE_CANDIDATE",
             fromUserId: senderId,
@@ -956,18 +1011,10 @@ export class JamRoomDO extends DurableObject<Env> {
             sdpMid: message.sdpMid,
             sdpMLineIndex: message.sdpMLineIndex,
           });
-        } else {
-          console.warn("[JamRoomDO] Target socket not found for WEBRTC_ICE_CANDIDATE:", {
-            fromUserId: senderId,
-            targetUserId: message.targetUserId,
-          });
         }
         break;
       }
 
-      // =========================================================================
-      // v2 Dynamic Channels & Naming Sync Skeleton
-      // =========================================================================
       case "CHANNEL_ADD": {
         if (!this.canMutateState(ws)) {
           this.sendToSocket(ws, {
@@ -988,29 +1035,19 @@ export class JamRoomDO extends DurableObject<Env> {
         const rawChannel = message.channel;
         if (!rawChannel?.id || this.roomState.channels[rawChannel.id]) return;
 
-        const sanitizedName = rawChannel.name.trim().slice(0, MAX_NAME_LENGTH) || rawChannel.id;
-        const clampedVolume = Number.isFinite(rawChannel.volume)
-          ? Math.max(0, Math.min(1, rawChannel.volume))
-          : 1;
         const nextOrder = Object.keys(this.roomState.channels).length;
-        const nextChannel: Channel = {
-          ...rawChannel,
-          instrumentId: rawChannel.instrumentId ?? rawChannel.id,
-          name: sanitizedName,
-          volume: clampedVolume,
-          order:
-            typeof rawChannel.order === "number" && Number.isFinite(rawChannel.order)
-              ? rawChannel.order
-              : nextOrder,
-        };
+        const nextChannel = normalizeChannel({ ...rawChannel, order: nextOrder }, nextOrder);
 
         this.roomState.channels[nextChannel.id] = nextChannel;
-        // TODO(realtime): verify default steps/notes/reverb seeding for all patterns when adding
-        // custom procedural instruments, and broadcast normalized channel payload.
         for (const pattern of Object.values(this.roomState.patterns)) {
           pattern.stepsByChannel[nextChannel.id] ??= createEmptySteps(pattern.lengthSteps);
           pattern.notesByChannel[nextChannel.id] ??= [];
-          pattern.reverbByChannel[nextChannel.id] ??= nextChannel.reverbSend ?? 0;
+          pattern.reverbByChannel[nextChannel.id] ??= 0;
+          pattern.volumeByChannel = {
+            ...(pattern.volumeByChannel ?? {}),
+            [nextChannel.id]:
+              pattern.volumeByChannel?.[nextChannel.id] ?? DEFAULT_CHANNEL_VOLUME,
+          };
         }
 
         this.roomState.seq += 1;
@@ -1035,13 +1072,32 @@ export class JamRoomDO extends DurableObject<Env> {
         }
         if (!this.roomState.channels[message.channelId]) return;
 
-        // TODO(realtime): guard against removing the final remaining channel and coordinate
-        // releasing active Piano Roll selection on connected clients when a melodic channel is removed.
+        if (Object.keys(this.roomState.channels).length <= MIN_CHANNELS) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "MIN_CHANNELS_REACHED",
+            message: `At least ${MIN_CHANNELS} channel must remain in the studio.`,
+          });
+          return;
+        }
+
         delete this.roomState.channels[message.channelId];
+
+        // Re-compact channel orders cleanly after deletion
+        const remaining = Object.values(this.roomState.channels).sort(
+          (a, b) => (a.order ?? 0) - (b.order ?? 0),
+        );
+        remaining.forEach((ch, idx) => {
+          this.roomState.channels[ch.id] = { ...ch, order: idx };
+        });
+
         for (const pattern of Object.values(this.roomState.patterns)) {
           delete pattern.stepsByChannel[message.channelId];
           delete pattern.notesByChannel[message.channelId];
           delete pattern.reverbByChannel[message.channelId];
+          if (pattern.volumeByChannel) {
+            delete pattern.volumeByChannel[message.channelId];
+          }
         }
 
         this.roomState.seq += 1;
@@ -1066,10 +1122,24 @@ export class JamRoomDO extends DurableObject<Env> {
         }
         if (!Array.isArray(message.channelIds) || message.channelIds.length === 0) return;
 
-        // TODO(realtime): validate that channelIds is a permutation of current channel keys and
-        // append any omitted channels deterministically at the tail.
-        const validIds = message.channelIds.filter((id) => Boolean(this.roomState.channels[id]));
-        validIds.forEach((id, idx) => {
+        const currentKeys = Object.keys(this.roomState.channels);
+        const seen = new Set<string>();
+        const normalizedIds: string[] = [];
+
+        for (const id of message.channelIds) {
+          if (typeof id === "string" && this.roomState.channels[id] && !seen.has(id)) {
+            seen.add(id);
+            normalizedIds.push(id);
+          }
+        }
+        for (const id of currentKeys) {
+          if (!seen.has(id)) {
+            seen.add(id);
+            normalizedIds.push(id);
+          }
+        }
+
+        normalizedIds.forEach((id, idx) => {
           const ch = this.roomState.channels[id];
           if (ch) {
             this.roomState.channels[id] = { ...ch, order: idx };
@@ -1082,7 +1152,7 @@ export class JamRoomDO extends DurableObject<Env> {
           type: "CHANNEL_REORDER",
           seq: this.roomState.seq,
           senderId,
-          channelIds: validIds,
+          channelIds: normalizedIds,
         });
         break;
       }
@@ -1096,22 +1166,28 @@ export class JamRoomDO extends DurableObject<Env> {
           });
           return;
         }
+        const pattern = this.roomState.patterns[message.patternId];
         const channel = this.roomState.channels[message.channelId];
-        if (!channel || !Number.isFinite(message.volume)) return;
+        if (!pattern || !channel || !Number.isFinite(message.volume)) return;
 
-        const clampedVolume = Math.max(0, Math.min(1, message.volume));
-        this.roomState.channels[message.channelId] = {
-          ...channel,
-          volume: clampedVolume,
+        const currentVolume = resolveChannelPatternVolume(
+          pattern,
+          channel,
+          DEFAULT_CHANNEL_VOLUME,
+        );
+        const clampedVolume = clampUnit(message.volume, currentVolume);
+        pattern.volumeByChannel = {
+          ...(pattern.volumeByChannel ?? {}),
+          [message.channelId]: clampedVolume,
         };
 
-        // TODO(realtime): consider coalescing rapid slider drags or throttling broadcast frequency.
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);
         this.broadcast({
           type: "CHANNEL_VOLUME_UPDATE",
           seq: this.roomState.seq,
           senderId,
+          patternId: message.patternId,
           channelId: message.channelId,
           volume: clampedVolume,
         });
@@ -1130,10 +1206,7 @@ export class JamRoomDO extends DurableObject<Env> {
         const pattern = this.roomState.patterns[message.patternId];
         if (!pattern || typeof message.name !== "string") return;
 
-        const sanitizedName = message.name.trim().slice(0, MAX_NAME_LENGTH);
-        if (!sanitizedName) return;
-
-        // TODO(realtime): decide whether duplicate pattern names are allowed or disambiguated.
+        const sanitizedName = sanitizeLabel(message.name, pattern.name);
         this.roomState.patterns[message.patternId] = {
           ...pattern,
           name: sanitizedName,
@@ -1162,8 +1235,9 @@ export class JamRoomDO extends DurableObject<Env> {
         }
         if (typeof message.title !== "string") return;
 
-        const sanitizedTitle = getSongDisplayTitle(message.title.trim().slice(0, MAX_NAME_LENGTH));
-        // TODO(realtime): sync songTitle with Neon cold persistence saves when saving projects.
+        const sanitizedTitle = getSongDisplayTitle(
+          message.title.trim().slice(0, MAX_NAME_LENGTH),
+        );
         this.roomState.songTitle = sanitizedTitle;
 
         this.roomState.seq += 1;

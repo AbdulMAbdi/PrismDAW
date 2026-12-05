@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
+import { normalizeRoomSnapshot } from "@prismdaw/shared";
 import type { SavedProjectRecord } from "@prismdaw/shared";
 import { getPersistenceClient, schema } from "@/db/client";
 
@@ -19,7 +20,7 @@ function toProjectRecord(row: typeof schema.savedProjects.$inferSelect): SavedPr
     id: row.id,
     roomId: row.roomId,
     name: row.name,
-    snapshot: row.snapshot,
+    snapshot: normalizeRoomSnapshot(row.snapshot),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

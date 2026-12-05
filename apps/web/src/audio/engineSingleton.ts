@@ -1,3 +1,4 @@
+import { resolveChannelPatternVolume } from "@prismdaw/shared";
 import type { AudioFrequencyBands, Channel, Pattern } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
@@ -59,7 +60,8 @@ function schedulePatternAtStep(
 
         const jitterSec = Math.random() * 0.006;
         const playTime = eventTime + jitterSec;
-        const velocity = step.velocity * channel.volume;
+        const channelVolume = resolveChannelPatternVolume(pattern, channel);
+        const velocity = step.velocity * channelVolume;
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
 
         if (channel.kind === "kick") {
@@ -79,6 +81,7 @@ function schedulePatternAtStep(
         }
 
         const notes = pattern.notesByChannel[channel.id] ?? [];
+        const channelVolume = resolveChannelPatternVolume(pattern, channel);
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
 
         for (const note of notes) {
@@ -101,7 +104,7 @@ function schedulePatternAtStep(
                     playTime,
                     freqHz,
                     durationSec,
-                    note.velocity * channel.volume,
+                    note.velocity * channelVolume,
                     reverbSend,
                 );
             } else if (channel.kind === "guitar") {
@@ -109,7 +112,7 @@ function schedulePatternAtStep(
                     playTime,
                     freqHz,
                     durationSec,
-                    note.velocity * channel.volume,
+                    note.velocity * channelVolume,
                     reverbSend,
                 );
             } else if (channel.kind === "synth") {
@@ -117,7 +120,7 @@ function schedulePatternAtStep(
                     playTime,
                     freqHz,
                     durationSec,
-                    note.velocity * channel.volume,
+                    note.velocity * channelVolume,
                     reverbSend,
                 );
             }

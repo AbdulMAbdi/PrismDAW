@@ -2,39 +2,55 @@ import { create } from "zustand";
 import {
   createDefaultReverbByChannel,
   createDefaultRoomSnapshot,
+  createDefaultVolumeByChannel,
   createEmptySteps,
+  DEFAULT_CHANNEL_ORDER,
+  DEFAULT_CHANNEL_VOLUME,
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
   INSTRUMENT_CATALOG,
+  normalizeRoomSnapshot,
+  resolveChannelPatternVolume,
 } from "@prismdaw/shared";
 import type {
   Channel,
   ChatMessage,
+  ClientMessage,
   ConnectionStatus,
   Pattern,
   PianoNote,
   PlaybackMode,
   PresenceUser,
   ServerMessage,
+  ShaderPresetId,
   ShaderUniforms,
   SongClip,
   Step,
   TransportState,
-  ShaderPresetId,
-  ClientMessage
 } from "@prismdaw/shared";
 import { getJamRoomSocket, type ConnectOptions } from "@/realtime/jamRoomSocket";
 import { getOrCreateSessionIdentity } from "@/realtime/sessionIdentity";
 
 const SHADER_EMIT_THROTTLE_MS = 75;
+const VOLUME_EMIT_THROTTLE_MS = 75;
+const MIN_CHANNELS = 1;
+const MAX_CHANNELS = 16;
+const MAX_NAME_LENGTH = 48;
+
 const initialSnapshot = createDefaultRoomSnapshot();
 
-function isLocalUserSpectator(state: { presence: PresenceUser[]; localUserId: string }): boolean {
+function isLocalUserSpectator(state: {
+  presence: PresenceUser[];
+  localUserId: string;
+}): boolean {
   return state.presence.find((u) => u.userId === state.localUserId)?.role === "SPECTATOR";
 }
 
 let shaderThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingShaderPatch: Partial<ShaderUniforms> | null = null;
+
+const volumeThrottleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingVolumeByKey = new Map<string, { patternId: string; channelId: string; volume: number }>();
 
 function emitClientMessage(message: ClientMessage): void {
   const socket = getJamRoomSocket();
@@ -59,6 +75,46 @@ function emitThrottledShaderUpdate(patch: Partial<ShaderUniforms>): void {
   }, SHADER_EMIT_THROTTLE_MS);
 }
 
+function emitThrottledChannelVolume(
+  patternId: string,
+  channelId: string,
+  volume: number,
+): void {
+  const key = `${patternId}:${channelId}`;
+  pendingVolumeByKey.set(key, { patternId, channelId, volume });
+  if (volumeThrottleTimers.has(key)) return;
+
+  const timer = setTimeout(() => {
+    volumeThrottleTimers.delete(key);
+    const latest = pendingVolumeByKey.get(key);
+    pendingVolumeByKey.delete(key);
+    if (latest) {
+      emitClientMessage({
+        type: "CHANNEL_VOLUME_UPDATE",
+        patternId: latest.patternId,
+        channelId: latest.channelId,
+        volume: latest.volume,
+      });
+    }
+  }, VOLUME_EMIT_THROTTLE_MS);
+
+  volumeThrottleTimers.set(key, timer);
+}
+
+function clearPendingNetworkTimers(): void {
+  if (shaderThrottleTimer !== null) {
+    clearTimeout(shaderThrottleTimer);
+    shaderThrottleTimer = null;
+  }
+  pendingShaderPatch = null;
+
+  for (const timer of volumeThrottleTimers.values()) {
+    clearTimeout(timer);
+  }
+  volumeThrottleTimers.clear();
+  pendingVolumeByKey.clear();
+}
+
 function createEntityId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
@@ -67,23 +123,116 @@ function createNoteId(): string {
   return `note-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-function clampFinite(value: number | undefined, min: number, max: number, fallback: number): number {
+function clampFinite(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.max(min, Math.min(max, value));
 }
 
+function sanitizeLabel(value: string, fallback: string): string {
+  const trimmed = value.trim().slice(0, MAX_NAME_LENGTH);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function disambiguateChannelName(
+  baseLabel: string,
+  existingChannels: Record<string, Channel>,
+): string {
+  const existingNames = new Set(
+    Object.values(existingChannels).map((ch) => ch.name.trim().toLowerCase()),
+  );
+  if (!existingNames.has(baseLabel.toLowerCase())) {
+    return baseLabel;
+  }
+  let suffix = 2;
+  while (existingNames.has(`${baseLabel} ${suffix}`.toLowerCase())) {
+    suffix += 1;
+  }
+  return `${baseLabel} ${suffix}`;
+}
+
+function normalizeChannelOrderIds(
+  channelIds: string[],
+  channels: Record<string, Channel>,
+): string[] {
+  const currentKeys = Object.keys(channels);
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  for (const id of channelIds) {
+    if (channels[id] && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  for (const id of currentKeys) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
+function isMelodicChannel(channel: Channel | undefined): boolean {
+  if (!channel) return false;
+  return (
+    channel.kind === "piano" ||
+    channel.kind === "guitar" ||
+    channel.kind === "synth"
+  );
+}
+
+function findFallbackPianoChannelId(
+  channels: Record<string, Channel>,
+  excludedId?: string,
+): string {
+  const sorted = Object.values(channels)
+    .filter((ch) => ch.id !== excludedId)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  const melodic = sorted.find((ch) => isMelodicChannel(ch));
+  return melodic?.id ?? sorted[0]?.id ?? "";
+}
+
+function computeFilledSteps(
+  steps: Step[],
+  stepInterval: number,
+  offset = 0,
+): { updatedSteps: Step[]; changedIndices: number[] } {
+  const safeInterval = Math.max(1, Math.floor(stepInterval));
+  const safeOffset = ((Math.floor(offset) % safeInterval) + safeInterval) % safeInterval;
+  const changedIndices: number[] = [];
+
+  const updatedSteps = steps.map((step, idx) => {
+    const shouldBeActive = idx >= safeOffset && (idx - safeOffset) % safeInterval === 0;
+    if (!shouldBeActive || step.active) {
+      return step;
+    }
+    changedIndices.push(idx);
+    return {
+      ...step,
+      active: true,
+    };
+  });
+
+  return { updatedSteps, changedIndices };
+}
+
 const VALID_SHADER_PRESETS = new Set<ShaderPresetId>([
   "prism-wave",
   "neon-tunnel",
   "plasma-grid",
-  "void-pulse"
+  "void-pulse",
 ]);
 
 const PATTERN_COLORS = ["#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ec4899"] as const;
-const MAX_CHANNELS = 16;
-const MAX_NAME_LENGTH = 48;
 
 export interface JamStoreState {
   songTitle: string;
@@ -112,22 +261,27 @@ export interface JamStoreState {
   setPlaybackMode: (mode: PlaybackMode) => void;
   setCurrentStep: (step: number) => void;
   toggleStep: (patternId: string, channelId: string, stepIndex: number) => void;
+  fillEveryNSteps: (
+    patternId: string,
+    channelId: string,
+    stepInterval: number,
+    offset?: number,
+  ) => void;
   createPattern: (name?: string) => void;
   selectPattern: (patternId: string) => void;
   setPatternLength: (patternId: string, lengthSteps: number) => void;
   setChannelReverbSend: (channelId: string, value: number) => void;
-  // v2 Dynamic Channels & Naming actions
   addChannel: (instrumentId: string) => void;
   removeChannel: (channelId: string) => void;
   reorderChannels: (channelIds: string[]) => void;
-  setChannelVolume: (channelId: string, volume: number) => void;
+  setChannelVolume: (channelId: string, volume: number, patternId?: string) => void;
   renamePattern: (patternId: string, name: string) => void;
   renameSong: (title: string) => void;
   selectPianoChannel: (channelId: string) => void;
   upsertPianoNote: (
     patternId: string,
     channelId: string,
-    note: Omit<PianoNote, "id"> & { id?: string }
+    note: Omit<PianoNote, "id"> & { id?: string },
   ) => void;
   deletePianoNote: (patternId: string, channelId: string, noteId: string) => void;
   upsertSongClip: (clip: Omit<SongClip, "id"> & { id?: string }) => void;
@@ -136,7 +290,7 @@ export interface JamStoreState {
   updateShaderUniforms: (patch: Partial<ShaderUniforms>) => void;
   sendChatMessage: (content: string) => void;
   applyServerMessage: (message: ServerMessage) => void;
-};
+}
 
 export const useJamStore = create<JamStoreState>((set) => ({
   songTitle: getSongDisplayTitle(initialSnapshot.songTitle),
@@ -153,8 +307,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
   lastAppliedSeq: 0,
   selectedPianoChannelId: "piano",
   lastNoteDurationSteps: 2,
+
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
   setLocalUserId: (localUserId) => set({ localUserId }),
+
   connectRoom: (roomId, options) => {
     const socket = getJamRoomSocket();
     const identity = getOrCreateSessionIdentity();
@@ -177,13 +333,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   disconnectRoom: () => {
     getJamRoomSocket().disconnect();
-    if (shaderThrottleTimer !== null) {
-      clearTimeout(shaderThrottleTimer);
-      shaderThrottleTimer = null;
-      pendingShaderPatch = null;
-    }
+    clearPendingNetworkTimers();
     set({ connectionStatus: "disconnected", lastAppliedSeq: 0 });
   },
+
   togglePlay: () =>
     set((state) => {
       const nextPlaying = !state.transport.isPlaying;
@@ -242,8 +395,6 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
-
-
   setPlaybackMode: (mode) =>
     set((state) => ({
       transport: {
@@ -253,8 +404,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         currentStep: 0,
         songBar: 0,
       },
-    })
-    ),
+    })),
 
   setCurrentStep: (currentStep) =>
     set((state) => ({
@@ -276,7 +426,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       }
 
       const updatedSteps = channelSteps.map((step, idx) =>
-        idx === stepIndex ? { ...step, active: !step.active } : step
+        idx === stepIndex ? { ...step, active: !step.active } : step,
       );
 
       const toggledStep = updatedSteps[stepIndex];
@@ -304,27 +454,86 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
+  fillEveryNSteps: (patternId, channelId, stepInterval, offset = 0) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      if (!Number.isFinite(stepInterval) || stepInterval < 1) return state;
+
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+
+      const channelSteps = pattern.stepsByChannel[channelId];
+      if (!channelSteps || channelSteps.length === 0) return state;
+
+      const { updatedSteps, changedIndices } = computeFilledSteps(
+        channelSteps,
+        stepInterval,
+        offset,
+      );
+      if (changedIndices.length === 0) return state;
+
+      for (const stepIndex of changedIndices) {
+        const step = updatedSteps[stepIndex];
+        if (step) {
+          emitClientMessage({
+            type: "PATTERN_STEP_TOGGLE",
+            patternId,
+            channelId,
+            stepIndex,
+            active: step.active,
+            velocity: step.velocity,
+          });
+        }
+      }
+
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            stepsByChannel: {
+              ...pattern.stepsByChannel,
+              [channelId]: updatedSteps,
+            },
+          },
+        },
+      };
+    }),
+
   createPattern: (name) =>
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
       const id = createEntityId("pat");
       const index = Object.keys(state.patterns).length;
-      const patternName = name?.trim() ? name.trim() : `Pattern ${index + 1}`;
+      const patternName = sanitizeLabel(name ?? "", `Pattern ${index + 1}`);
       const color = PATTERN_COLORS[index % PATTERN_COLORS.length] ?? "#8b5cf6";
       const lengthSteps = 16;
 
       const stepsByChannel: Record<string, Step[]> = {};
       const notesByChannel: Record<string, PianoNote[]> = {};
+      const reverbByChannel: Record<string, number> = createDefaultReverbByChannel();
+      const volumeByChannel: Record<string, number> = createDefaultVolumeByChannel();
 
+      // 1. Seed the 6 default instruments in canonical default order (0..5)
+      for (const defaultId of DEFAULT_CHANNEL_ORDER) {
+        stepsByChannel[defaultId] = createEmptySteps(lengthSteps);
+        if (defaultId === "synth" || defaultId === "piano" || defaultId === "guitar") {
+          notesByChannel[defaultId] = [];
+        }
+        reverbByChannel[defaultId] = 0;
+        volumeByChannel[defaultId] = DEFAULT_CHANNEL_VOLUME;
+      }
+
+      // 2. Also seed any additional custom channels currently in the studio
       for (const [channelId, channel] of Object.entries(state.channels)) {
-        stepsByChannel[channelId] = createEmptySteps(lengthSteps);
-        if (
-          channel.kind === "piano" ||
-          channel.kind === "guitar" ||
-          channel.kind === "synth"
-        ) {
+        if (!stepsByChannel[channelId]) {
+          stepsByChannel[channelId] = createEmptySteps(lengthSteps);
+        }
+        if (isMelodicChannel(channel) && !notesByChannel[channelId]) {
           notesByChannel[channelId] = [];
         }
+        reverbByChannel[channelId] = 0;
+        volumeByChannel[channelId] = DEFAULT_CHANNEL_VOLUME;
       }
 
       const newPattern: Pattern = {
@@ -335,7 +544,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
         lockedByUserId: null,
         stepsByChannel,
         notesByChannel,
-        reverbByChannel: createDefaultReverbByChannel(),
+        reverbByChannel,
+        volumeByChannel,
       };
       emitClientMessage({
         type: "PATTERN_UPSERT",
@@ -602,27 +812,25 @@ export const useJamStore = create<JamStoreState>((set) => ({
     emitClientMessage({ type: "CHAT_SEND", content: trimmed });
   },
 
-  // =========================================================================
-  // v2 Dynamic Channels & Naming Actions (Scaffold)
-  // =========================================================================
   addChannel: (instrumentId) =>
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
       if (Object.keys(state.channels).length >= MAX_CHANNELS) return state;
 
-      // TODO(store): look up custom preset synthParams and disambiguate duplicate labels (e.g. "Kick 808 2").
       const preset = INSTRUMENT_CATALOG.find((item) => item.id === instrumentId);
       if (!preset) return state;
 
       const channelId = createEntityId(preset.id);
       const nextOrder = Object.keys(state.channels).length;
+      const channelName = disambiguateChannelName(preset.label, state.channels);
+
       const channel: Channel = {
         id: channelId,
         instrumentId: preset.id,
-        name: preset.label,
+        name: channelName,
         kind: preset.kind,
         color: preset.defaultColor,
-        volume: 0.85,
+        volume: DEFAULT_CHANNEL_VOLUME,
         pan: 0,
         reverbSend: 0,
         muted: false,
@@ -646,6 +854,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
             ...pattern.reverbByChannel,
             [channelId]: 0,
           },
+          volumeByChannel: {
+            ...(pattern.volumeByChannel ?? {}),
+            [channelId]: DEFAULT_CHANNEL_VOLUME,
+          },
         };
       }
 
@@ -662,41 +874,48 @@ export const useJamStore = create<JamStoreState>((set) => ({
   removeChannel: (channelId) =>
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
-      if (!state.channels[channelId]) return state;
+      const channelIds = Object.keys(state.channels);
+      if (!state.channels[channelId] || channelIds.length <= MIN_CHANNELS) {
+        return state;
+      }
 
-      // TODO(store): prevent removing the last channel and fall back selectedPianoChannelId
-      // to another melodic channel if the active Piano Roll channel is deleted.
-      const nextChannels = { ...state.channels };
-      delete nextChannels[channelId];
+      const nextChannels: Record<string, Channel> = {};
+      Object.values(state.channels)
+        .filter((ch) => ch.id !== channelId)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .forEach((ch, idx) => {
+          nextChannels[ch.id] = { ...ch, order: idx };
+        });
 
       const nextPatterns: Record<string, Pattern> = {};
       for (const [patternId, pattern] of Object.entries(state.patterns)) {
         const nextSteps = { ...pattern.stepsByChannel };
         const nextNotes = { ...pattern.notesByChannel };
         const nextReverb = { ...pattern.reverbByChannel };
+        const nextVolume = { ...(pattern.volumeByChannel ?? {}) };
         delete nextSteps[channelId];
         delete nextNotes[channelId];
         delete nextReverb[channelId];
+        delete nextVolume[channelId];
         nextPatterns[patternId] = {
           ...pattern,
           stepsByChannel: nextSteps,
           notesByChannel: nextNotes,
           reverbByChannel: nextReverb,
+          volumeByChannel: nextVolume,
         };
       }
 
-      const remainingMelodic = Object.values(nextChannels).find(
-        (ch) => ch.kind === "piano" || ch.kind === "guitar" || ch.kind === "synth",
-      );
+      const nextSelectedPianoChannelId =
+        state.selectedPianoChannelId === channelId
+          ? findFallbackPianoChannelId(nextChannels, channelId)
+          : state.selectedPianoChannelId;
 
       emitClientMessage({ type: "CHANNEL_REMOVE", channelId });
       return {
         channels: nextChannels,
         patterns: nextPatterns,
-        selectedPianoChannelId:
-          state.selectedPianoChannelId === channelId
-            ? (remainingMelodic?.id ?? "")
-            : state.selectedPianoChannelId,
+        selectedPianoChannelId: nextSelectedPianoChannelId,
       };
     }),
 
@@ -705,40 +924,56 @@ export const useJamStore = create<JamStoreState>((set) => ({
       if (isLocalUserSpectator(state)) return state;
       if (channelIds.length === 0) return state;
 
-      // TODO(store): validate full permutation and preserve any channels omitted from channelIds.
+      const normalizedIds = normalizeChannelOrderIds(channelIds, state.channels);
       const nextChannels: Record<string, Channel> = { ...state.channels };
-      const validIds = channelIds.filter((id) => Boolean(nextChannels[id]));
-      validIds.forEach((id, idx) => {
+      let changed = false;
+
+      normalizedIds.forEach((id, idx) => {
         const existing = nextChannels[id];
-        if (existing) {
+        if (existing && existing.order !== idx) {
           nextChannels[id] = { ...existing, order: idx };
+          changed = true;
         }
       });
 
-      emitClientMessage({ type: "CHANNEL_REORDER", channelIds: validIds });
+      if (!changed) return state;
+
+      emitClientMessage({ type: "CHANNEL_REORDER", channelIds: normalizedIds });
       return { channels: nextChannels };
     }),
 
-  setChannelVolume: (channelId, volume) =>
+  setChannelVolume: (channelId, volume, patternId) =>
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
+      const targetPatternId = patternId ?? state.transport.activePatternId;
+      if (!targetPatternId) return state;
+      const pattern = state.patterns[targetPatternId];
       const channel = state.channels[channelId];
-      if (!channel || !Number.isFinite(volume)) return state;
+      if (!pattern || !channel || !Number.isFinite(volume)) return state;
 
-      const clampedVolume = Math.max(0, Math.min(1, volume));
-      // TODO(audio): multiply voice gain in engineSingleton & OfflineAudioContext export.
-      // TODO(store): consider throttling rapid slider drags before emitting CHANNEL_VOLUME_UPDATE.
-      emitClientMessage({
-        type: "CHANNEL_VOLUME_UPDATE",
-        channelId,
-        volume: clampedVolume,
-      });
+      const currentVolume = resolveChannelPatternVolume(
+        pattern,
+        channel,
+        DEFAULT_CHANNEL_VOLUME,
+      );
+      const clampedVolume = clampFinite(volume, 0, 1, currentVolume);
+      if (
+        clampedVolume === currentVolume &&
+        pattern.volumeByChannel?.[channelId] === clampedVolume
+      ) {
+        return state;
+      }
+
+      emitThrottledChannelVolume(targetPatternId, channelId, clampedVolume);
       return {
-        channels: {
-          ...state.channels,
-          [channelId]: {
-            ...channel,
-            volume: clampedVolume,
+        patterns: {
+          ...state.patterns,
+          [targetPatternId]: {
+            ...pattern,
+            volumeByChannel: {
+              ...(pattern.volumeByChannel ?? {}),
+              [channelId]: clampedVolume,
+            },
           },
         },
       };
@@ -750,10 +985,9 @@ export const useJamStore = create<JamStoreState>((set) => ({
       const pattern = state.patterns[patternId];
       if (!pattern) return state;
 
-      const sanitized = name.trim().slice(0, MAX_NAME_LENGTH);
-      if (!sanitized || sanitized === pattern.name) return state;
+      const sanitized = sanitizeLabel(name, pattern.name);
+      if (sanitized === pattern.name) return state;
 
-      // TODO(store): add undo/history hook if inline rename is cancelled or reverted.
       emitClientMessage({ type: "PATTERN_RENAME", patternId, name: sanitized });
       return {
         patterns: {
@@ -770,17 +1004,15 @@ export const useJamStore = create<JamStoreState>((set) => ({
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
 
-      const sanitized = getSongDisplayTitle(title.trim().slice(0, MAX_NAME_LENGTH));
+      const sanitized = getSongDisplayTitle(sanitizeLabel(title, state.songTitle));
       if (sanitized === state.songTitle) return state;
 
-      // TODO(store): prefill Save Project modal default name from songTitle when saving to Neon.
       emitClientMessage({ type: "SONG_RENAME", title: sanitized });
       return { songTitle: sanitized };
     }),
 
   applyServerMessage: (message) =>
     set((state) => {
-      // 1. Reject stale or out-of-order messages (ROOM_SNAPSHOT always hydrates)
       if (
         message.type !== "ROOM_SNAPSHOT" &&
         "seq" in message &&
@@ -789,7 +1021,6 @@ export const useJamStore = create<JamStoreState>((set) => ({
         return state;
       }
 
-      // 2. Guard against echo loops for optimistic DAW mutations, while advancing lastAppliedSeq
       const isEchoedMutation =
         message.type !== "ROOM_SNAPSHOT" &&
         message.type !== "CHAT_MESSAGE" &&
@@ -804,25 +1035,34 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
       switch (message.type) {
         case "ROOM_SNAPSHOT": {
-          const { snapshot } = message;
+          const snapshot = normalizeRoomSnapshot(message.snapshot);
+          const nextChannels =
+            Object.keys(snapshot.channels).length > 0 ? snapshot.channels : state.channels;
           const nextPatterns =
             Object.keys(snapshot.patterns).length > 0 ? snapshot.patterns : state.patterns;
           const fallbackPatternId = Object.keys(nextPatterns)[0] ?? null;
+          const validPianoChannel = nextChannels[state.selectedPianoChannelId]
+            ? state.selectedPianoChannelId
+            : findFallbackPianoChannelId(nextChannels);
+
           return {
             songTitle: getSongDisplayTitle(snapshot.songTitle ?? DEFAULT_SONG_TITLE),
-            channels:
-              Object.keys(snapshot.channels).length > 0 ? snapshot.channels : state.channels,
+            channels: nextChannels,
             patterns: nextPatterns,
             songClips: snapshot.songClips,
             transport: {
               ...snapshot.transport,
-              activePatternId: snapshot.transport.activePatternId ?? state.transport.activePatternId ?? fallbackPatternId,
+              activePatternId:
+                snapshot.transport.activePatternId ??
+                state.transport.activePatternId ??
+                fallbackPatternId,
             },
             shaderUniforms: snapshot.shaderUniforms,
             presence: snapshot.presence,
             chatMessages: snapshot.chatMessages,
             hostUserId: snapshot.hostUserId ?? state.hostUserId,
             localUserId: message.localUserId ?? state.localUserId,
+            selectedPianoChannelId: validPianoChannel,
             lastAppliedSeq: message.seq,
           };
         }
@@ -857,21 +1097,44 @@ export const useJamStore = create<JamStoreState>((set) => ({
           };
         }
 
-        case "PATTERN_UPSERT":
+        case "PATTERN_UPSERT": {
+          const incoming = message.pattern;
+          const nextVolumeByChannel: Record<string, number> = {
+            ...(incoming.volumeByChannel ?? {}),
+          };
+          const nextReverbByChannel: Record<string, number> = {
+            ...(incoming.reverbByChannel ?? {}),
+          };
+          for (const [channelId, channel] of Object.entries(state.channels)) {
+            if (typeof nextReverbByChannel[channelId] !== "number") {
+              nextReverbByChannel[channelId] = 0;
+            }
+            nextVolumeByChannel[channelId] = resolveChannelPatternVolume(
+              incoming,
+              channel,
+              DEFAULT_CHANNEL_VOLUME,
+            );
+          }
           return {
             lastAppliedSeq: message.seq,
             patterns: {
               ...state.patterns,
-              [message.pattern.id]: message.pattern,
+              [incoming.id]: {
+                ...incoming,
+                reverbByChannel: nextReverbByChannel,
+                volumeByChannel: nextVolumeByChannel,
+              },
             },
           };
+        }
 
         case "PATTERN_LENGTH_UPDATE": {
           const pattern = state.patterns[message.patternId];
           if (!pattern || !Number.isFinite(message.lengthSteps)) {
             return { lastAppliedSeq: message.seq };
           }
-          const nextLength = Math.max(1, Math.min(8, Math.round(message.lengthSteps / 16))) * 16;
+          const nextLength =
+            Math.max(1, Math.min(8, Math.round(message.lengthSteps / 16))) * 16;
           const nextStepsByChannel: Record<string, Step[]> = {};
           for (const [chId, steps] of Object.entries(pattern.stepsByChannel)) {
             nextStepsByChannel[chId] =
@@ -892,7 +1155,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
               .filter((n) => n.startStep < nextLength)
               .map((n) => ({
                 ...n,
-                durationSteps: Math.max(1, Math.min(n.durationSteps, nextLength - n.startStep)),
+                durationSteps: Math.max(
+                  1,
+                  Math.min(n.durationSteps, nextLength - n.startStep),
+                ),
               }));
           }
           return {
@@ -1007,8 +1273,18 @@ export const useJamStore = create<JamStoreState>((set) => ({
               intensity: clampFinite(message.patch.intensity, 0, 2, prev.intensity),
               speed: clampFinite(message.patch.speed, 0.1, 4, prev.speed),
               colorShift: clampFinite(message.patch.colorShift, 0, 1, prev.colorShift),
-              bassReactivity: clampFinite(message.patch.bassReactivity, 0, 2, prev.bassReactivity),
-              midReactivity: clampFinite(message.patch.midReactivity, 0, 2, prev.midReactivity),
+              bassReactivity: clampFinite(
+                message.patch.bassReactivity,
+                0,
+                2,
+                prev.bassReactivity,
+              ),
+              midReactivity: clampFinite(
+                message.patch.midReactivity,
+                0,
+                2,
+                prev.midReactivity,
+              ),
               trebleReactivity: clampFinite(
                 message.patch.trebleReactivity,
                 0,
@@ -1080,7 +1356,8 @@ export const useJamStore = create<JamStoreState>((set) => ({
               stepsByChannel: {
                 ...pattern.stepsByChannel,
                 [nextChannel.id]:
-                  pattern.stepsByChannel[nextChannel.id] ?? createEmptySteps(pattern.lengthSteps),
+                  pattern.stepsByChannel[nextChannel.id] ??
+                  createEmptySteps(pattern.lengthSteps),
               },
               notesByChannel: {
                 ...pattern.notesByChannel,
@@ -1088,7 +1365,12 @@ export const useJamStore = create<JamStoreState>((set) => ({
               },
               reverbByChannel: {
                 ...pattern.reverbByChannel,
-                [nextChannel.id]: pattern.reverbByChannel[nextChannel.id] ?? nextChannel.reverbSend ?? 0,
+                [nextChannel.id]: pattern.reverbByChannel[nextChannel.id] ?? 0,
+              },
+              volumeByChannel: {
+                ...(pattern.volumeByChannel ?? {}),
+                [nextChannel.id]:
+                  pattern.volumeByChannel?.[nextChannel.id] ?? DEFAULT_CHANNEL_VOLUME,
               },
             };
           }
@@ -1106,42 +1388,48 @@ export const useJamStore = create<JamStoreState>((set) => ({
           if (!state.channels[message.channelId]) {
             return { lastAppliedSeq: message.seq };
           }
-          const nextChannels = { ...state.channels };
-          delete nextChannels[message.channelId];
+          const nextChannels: Record<string, Channel> = {};
+          Object.values(state.channels)
+            .filter((ch) => ch.id !== message.channelId)
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+            .forEach((ch, idx) => {
+              nextChannels[ch.id] = { ...ch, order: idx };
+            });
 
           const nextPatterns: Record<string, Pattern> = {};
           for (const [patternId, pattern] of Object.entries(state.patterns)) {
             const nextSteps = { ...pattern.stepsByChannel };
             const nextNotes = { ...pattern.notesByChannel };
             const nextReverb = { ...pattern.reverbByChannel };
+            const nextVolume = { ...(pattern.volumeByChannel ?? {}) };
             delete nextSteps[message.channelId];
             delete nextNotes[message.channelId];
             delete nextReverb[message.channelId];
+            delete nextVolume[message.channelId];
             nextPatterns[patternId] = {
               ...pattern,
               stepsByChannel: nextSteps,
               notesByChannel: nextNotes,
               reverbByChannel: nextReverb,
+              volumeByChannel: nextVolume,
             };
           }
 
-          const remainingMelodic = Object.values(nextChannels).find(
-            (ch) => ch.kind === "piano" || ch.kind === "guitar" || ch.kind === "synth",
-          );
           return {
             lastAppliedSeq: message.seq,
             channels: nextChannels,
             patterns: nextPatterns,
             selectedPianoChannelId:
               state.selectedPianoChannelId === message.channelId
-                ? (remainingMelodic?.id ?? "")
+                ? findFallbackPianoChannelId(nextChannels, message.channelId)
                 : state.selectedPianoChannelId,
           };
         }
 
         case "CHANNEL_REORDER": {
+          const normalizedIds = normalizeChannelOrderIds(message.channelIds, state.channels);
           const nextChannels: Record<string, Channel> = { ...state.channels };
-          message.channelIds.forEach((id, idx) => {
+          normalizedIds.forEach((id, idx) => {
             const existing = nextChannels[id];
             if (existing) {
               nextChannels[id] = { ...existing, order: idx };
@@ -1154,18 +1442,27 @@ export const useJamStore = create<JamStoreState>((set) => ({
         }
 
         case "CHANNEL_VOLUME_UPDATE": {
+          const pattern = state.patterns[message.patternId];
           const channel = state.channels[message.channelId];
-          if (!channel || !Number.isFinite(message.volume)) {
+          if (!pattern || !channel || !Number.isFinite(message.volume)) {
             return { lastAppliedSeq: message.seq };
           }
-          const clampedVolume = Math.max(0, Math.min(1, message.volume));
+          const currentVolume = resolveChannelPatternVolume(
+            pattern,
+            channel,
+            DEFAULT_CHANNEL_VOLUME,
+          );
+          const clampedVolume = clampFinite(message.volume, 0, 1, currentVolume);
           return {
             lastAppliedSeq: message.seq,
-            channels: {
-              ...state.channels,
-              [message.channelId]: {
-                ...channel,
-                volume: clampedVolume,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                volumeByChannel: {
+                  ...(pattern.volumeByChannel ?? {}),
+                  [message.channelId]: clampedVolume,
+                },
               },
             },
           };
@@ -1173,10 +1470,10 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
         case "PATTERN_RENAME": {
           const pattern = state.patterns[message.patternId];
-          const sanitized = message.name.trim().slice(0, MAX_NAME_LENGTH);
-          if (!pattern || !sanitized) {
+          if (!pattern) {
             return { lastAppliedSeq: message.seq };
           }
+          const sanitized = sanitizeLabel(message.name, pattern.name);
           return {
             lastAppliedSeq: message.seq,
             patterns: {
@@ -1192,7 +1489,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         case "SONG_RENAME": {
           return {
             lastAppliedSeq: message.seq,
-            songTitle: getSongDisplayTitle(message.title.trim().slice(0, MAX_NAME_LENGTH)),
+            songTitle: getSongDisplayTitle(sanitizeLabel(message.title, state.songTitle)),
           };
         }
 

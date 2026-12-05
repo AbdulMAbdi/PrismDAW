@@ -10,6 +10,7 @@ import type { RoomSnapshot } from "./types/realtime";
 import type { ShaderUniforms } from "./types/shader";
 
 export const DEFAULT_SONG_TITLE = "Untitled Session";
+export const DEFAULT_CHANNEL_VOLUME = 0.75;
 
 export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "kick", label: "Kick 808", kind: "kick", category: "percussion", defaultColor: "#22d3ee" },
@@ -29,15 +30,45 @@ export function createEmptySteps(length = 16): Step[] {
     }));
 }
 
-export function createDefaultReverbByChannel(): Record<string, number> {
-    return {
-        kick: 0,
-        snare: 0,
-        hihat: 0,
-        synth: 0,
-        piano: 0,
-        guitar: 0,
-    };
+export function createDefaultReverbByChannel(
+    channelIds: readonly string[] = DEFAULT_CHANNEL_ORDER,
+): Record<string, number> {
+    const map: Record<string, number> = {};
+    for (const id of channelIds) {
+        map[id] = 0;
+    }
+    return map;
+}
+
+export function createDefaultVolumeByChannel(
+    channelIds: readonly string[] = DEFAULT_CHANNEL_ORDER,
+    defaultVolume = DEFAULT_CHANNEL_VOLUME,
+): Record<string, number> {
+    const clamped = Number.isFinite(defaultVolume)
+        ? Math.max(0, Math.min(1, defaultVolume))
+        : DEFAULT_CHANNEL_VOLUME;
+    const map: Record<string, number> = {};
+    for (const id of channelIds) {
+        map[id] = clamped;
+    }
+    return map;
+}
+
+export function resolveChannelPatternVolume(
+    pattern: Pick<Pattern, "volumeByChannel"> | undefined,
+    channel: Pick<Channel, "id" | "volume"> | undefined,
+    fallback = DEFAULT_CHANNEL_VOLUME,
+): number {
+    const channelId = channel?.id;
+    const patternVol = channelId ? pattern?.volumeByChannel?.[channelId] : undefined;
+    if (typeof patternVol === "number" && Number.isFinite(patternVol)) {
+        return Math.max(0, Math.min(1, patternVol));
+    }
+    const channelVol = channel?.volume;
+    if (typeof channelVol === "number" && Number.isFinite(channelVol)) {
+        return Math.max(0, Math.min(1, channelVol));
+    }
+    return Math.max(0, Math.min(1, fallback));
 }
 export const DEFAULT_CHANNEL_ORDER = [
     "kick",
@@ -164,6 +195,7 @@ export function createDefaultPatterns(): Record<string, Pattern> {
                 guitar: [],
             },
             reverbByChannel: createDefaultReverbByChannel(),
+            volumeByChannel: createDefaultVolumeByChannel(),
         },
     };
 }
@@ -233,7 +265,7 @@ export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
         );
         const rawVolume = typeof channel.volume === "number" && Number.isFinite(channel.volume)
             ? channel.volume
-            : 1;
+            : DEFAULT_CHANNEL_VOLUME;
         const clampedVolume = Math.max(0, Math.min(1, rawVolume));
 
         normalizedChannels[key] = {
@@ -249,9 +281,40 @@ export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
         };
     });
 
+    const normalizedPatterns: Record<string, Pattern> = {};
+    for (const [patternId, pattern] of Object.entries(snapshot.patterns ?? {})) {
+        const reverbByChannel: Record<string, number> = {
+            ...(pattern.reverbByChannel ?? {}),
+        };
+        const volumeByChannel: Record<string, number> = {
+            ...(pattern.volumeByChannel ?? {}),
+        };
+
+        for (const [channelId, channel] of Object.entries(normalizedChannels)) {
+            const rawRev = reverbByChannel[channelId];
+            reverbByChannel[channelId] =
+                typeof rawRev === "number" && Number.isFinite(rawRev)
+                    ? Math.max(0, Math.min(1, rawRev))
+                    : 0;
+
+            volumeByChannel[channelId] = resolveChannelPatternVolume(
+                pattern,
+                channel,
+                DEFAULT_CHANNEL_VOLUME,
+            );
+        }
+
+        normalizedPatterns[patternId] = {
+            ...pattern,
+            reverbByChannel,
+            volumeByChannel,
+        };
+    }
+
     return {
         ...snapshot,
         songTitle: getSongDisplayTitle(snapshot.songTitle),
         channels: normalizedChannels,
+        patterns: normalizedPatterns,
     };
 }

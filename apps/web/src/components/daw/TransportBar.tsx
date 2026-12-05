@@ -14,6 +14,7 @@ import { secondsPerSixteenth } from "@/audio/scheduler";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
 import { normalizeChannelsOrder } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
+import { normalizeRoomSnapshot } from "@prismdaw/shared";
 import type {
   RoomSnapshot,
   SavedProjectRecord,
@@ -217,7 +218,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
         throw new Error(data.error ?? "Failed to load project.");
       }
 
-      const snap = data.project.snapshot;
+      const snap = normalizeRoomSnapshot(data.project.snapshot);
       const normalizedChannels = normalizeChannelsOrder(snap.channels);
       const firstPatternKey = Object.keys(snap.patterns)[0] ?? null;
       const nextActivePatternId =

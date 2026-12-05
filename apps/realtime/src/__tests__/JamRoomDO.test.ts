@@ -211,5 +211,26 @@ describe("JamRoomDO realtime synchronization (Day 6)", () => {
             expect(broadcastFrame.stepIndex).toBe(1);
             expect(broadcastFrame.active).toBe(true);
         }
+
+        // Verify per-pattern CHANNEL_VOLUME_UPDATE clamping and broadcast with patternId
+        clientB.sent.length = 0;
+        await roomDO.webSocketMessage(
+            clientA.serverSocket,
+            JSON.stringify({
+                type: "CHANNEL_VOLUME_UPDATE",
+                patternId: "pat-1",
+                channelId: "kick",
+                volume: 1.5,
+            } satisfies ClientMessage),
+        );
+
+        expect(clientB.sent).toHaveLength(1);
+        const volumeFrame = JSON.parse(clientB.sent[0]!) as ServerMessage;
+        expect(volumeFrame.type).toBe("CHANNEL_VOLUME_UPDATE");
+        if (volumeFrame.type === "CHANNEL_VOLUME_UPDATE") {
+            expect(volumeFrame.patternId).toBe("pat-1");
+            expect(volumeFrame.channelId).toBe("kick");
+            expect(volumeFrame.volume).toBe(1);
+        }
     });
 });

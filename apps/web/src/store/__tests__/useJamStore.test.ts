@@ -1,4 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+  createDefaultRoomSnapshot,
+  DEFAULT_CHANNEL_ORDER,
+  DEFAULT_CHANNEL_VOLUME,
+  normalizeRoomSnapshot,
+} from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 
 describe("useJamStore — Day 3 multi-pattern & song clips", () => {
@@ -271,6 +277,95 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
         expect(useJamStore.getState().patterns[createdId]?.reverbByChannel.piano).toBe(0);
       }
       expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.piano).toBe(0.6);
+    });
+  });
+
+  describe("useJamStore — Per-pattern volumeByChannel & new pattern defaults", () => {
+    beforeEach(() => {
+      const fresh = createDefaultRoomSnapshot("vol-test");
+      useJamStore.setState({
+        channels: fresh.channels,
+        patterns: fresh.patterns,
+        songClips: fresh.songClips,
+        transport: fresh.transport,
+        presence: [],
+        localUserId: "usr-local",
+        lastAppliedSeq: 0,
+      });
+    });
+
+    it("initializes createPattern with all 6 default channels in canonical order, reverb=0, and volume=0.75", () => {
+      useJamStore.getState().setChannelReverbSend("kick", 0.5);
+      useJamStore.getState().setChannelVolume("kick", 0.3, "pat-1");
+
+      useJamStore.getState().createPattern("Fresh Pattern");
+      const newPatId = useJamStore.getState().transport.activePatternId;
+      expect(newPatId).toBeTruthy();
+      expect(newPatId).not.toBe("pat-1");
+
+      const newPat = newPatId ? useJamStore.getState().patterns[newPatId] : undefined;
+      expect(newPat).toBeDefined();
+      expect(Object.keys(newPat?.stepsByChannel ?? {})).toEqual([...DEFAULT_CHANNEL_ORDER]);
+
+      for (const chId of DEFAULT_CHANNEL_ORDER) {
+        expect(newPat?.reverbByChannel[chId]).toBe(0);
+        expect(newPat?.volumeByChannel?.[chId]).toBe(DEFAULT_CHANNEL_VOLUME);
+      }
+
+      // pat-1 keeps its own volume and reverb untouched
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel.kick).toBe(0.5);
+      expect(useJamStore.getState().patterns["pat-1"]?.volumeByChannel?.kick).toBe(0.3);
+    });
+
+    it("scopes setChannelVolume and CHANNEL_VOLUME_UPDATE per pattern and clamps [0, 1]", () => {
+      useJamStore.getState().createPattern("Pattern B");
+      const patBId = useJamStore.getState().transport.activePatternId!;
+
+      useJamStore.getState().setChannelVolume("piano", 1.8, patBId);
+      expect(useJamStore.getState().patterns[patBId]?.volumeByChannel?.piano).toBe(1);
+
+      useJamStore.getState().setChannelVolume("piano", -0.4, patBId);
+      expect(useJamStore.getState().patterns[patBId]?.volumeByChannel?.piano).toBe(0);
+      expect(useJamStore.getState().patterns["pat-1"]?.volumeByChannel?.piano).toBe(0.75);
+
+      // Incoming remote delta updates only the targeted pattern
+      useJamStore.getState().applyServerMessage({
+        type: "CHANNEL_VOLUME_UPDATE",
+        seq: 10,
+        senderId: "usr-remote",
+        patternId: "pat-1",
+        channelId: "piano",
+        volume: 0.42,
+      });
+      expect(useJamStore.getState().patterns["pat-1"]?.volumeByChannel?.piano).toBe(0.42);
+      expect(useJamStore.getState().patterns[patBId]?.volumeByChannel?.piano).toBe(0);
+    });
+
+    it("seeds newly added custom channels with reverb=0 and volume=0.75 across existing and future patterns", () => {
+      useJamStore.getState().addChannel("kick");
+      const customId = Object.keys(useJamStore.getState().channels).find(
+        (id) => !DEFAULT_CHANNEL_ORDER.includes(id as (typeof DEFAULT_CHANNEL_ORDER)[number]),
+      );
+      expect(customId).toBeTruthy();
+
+      expect(useJamStore.getState().patterns["pat-1"]?.reverbByChannel[customId!]).toBe(0);
+      expect(useJamStore.getState().patterns["pat-1"]?.volumeByChannel?.[customId!]).toBe(0.75);
+
+      useJamStore.getState().createPattern("Pattern After Add");
+      const nextPatId = useJamStore.getState().transport.activePatternId!;
+      expect(useJamStore.getState().patterns[nextPatId]?.reverbByChannel[customId!]).toBe(0);
+      expect(useJamStore.getState().patterns[nextPatId]?.volumeByChannel?.[customId!]).toBe(0.75);
+    });
+
+    it("normalizes legacy snapshots missing volumeByChannel by falling back to channel.volume or 0.75", () => {
+      const legacy = createDefaultRoomSnapshot("legacy-room");
+      delete legacy.patterns["pat-1"]?.volumeByChannel;
+      legacy.channels.kick!.volume = 0.65;
+      legacy.channels.snare!.volume = Number.NaN;
+
+      const normalized = normalizeRoomSnapshot(legacy);
+      expect(normalized.patterns["pat-1"]?.volumeByChannel?.kick).toBe(0.65);
+      expect(normalized.patterns["pat-1"]?.volumeByChannel?.snare).toBe(0.75);
     });
   });
 });

@@ -69,7 +69,7 @@ export type ClientMessage =
   | { type: "CHANNEL_ADD"; channel: Channel }
   | { type: "CHANNEL_REMOVE"; channelId: string }
   | { type: "CHANNEL_REORDER"; channelIds: string[] }
-  | { type: "CHANNEL_VOLUME_UPDATE"; channelId: string; volume: number }
+  | { type: "CHANNEL_VOLUME_UPDATE"; patternId: string; channelId: string; volume: number }
   | { type: "PATTERN_RENAME"; patternId: string; name: string }
   | { type: "SONG_RENAME"; title: string }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
@@ -156,6 +156,7 @@ export type ServerMessage =
     type: "CHANNEL_VOLUME_UPDATE";
     seq: number;
     senderId: string;
+    patternId: string;
     channelId: string;
     volume: number;
   }
