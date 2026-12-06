@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
+  computeMovedNotePosition,
   isMelodicChannel,
   PIANO_ROLL_BASS_CENTER_MIDI,
   PIANO_ROLL_DEFAULT_CENTER_MIDI,
@@ -290,6 +291,90 @@ export function PianoRoll() {
     await handleAuditionPitch(midi);
   };
 
+  const handleMoveNoteStart = (
+    noteId: string,
+    startClientX: number,
+    startClientY: number,
+  ) => {
+    if (!activePattern || !selectedChannel) return;
+
+    const targetNote = notes.find((n) => n.id === noteId);
+    if (!targetNote) return;
+
+    const patternId = activePattern.id;
+    const channelId = selectedChannel.id;
+    const initialStartStep = targetNote.startStep;
+    const initialMidi = targetNote.midi;
+
+    const trackWidth = stepHeaderTrackRef.current?.getBoundingClientRect().width ?? 616;
+    const stepWidthPx = Math.max(16, trackWidth / totalSteps);
+
+    let lastEmittedStartStep = initialStartStep;
+    let lastEmittedMidi = initialMidi;
+    let lastAuditionTimeMs = 0;
+    let movedBeyondThreshold = false;
+    justDraggedRef.current = false;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const deltaPxX = moveEvent.clientX - startClientX;
+      const deltaPxY = moveEvent.clientY - startClientY;
+
+      if (!movedBeyondThreshold && Math.hypot(deltaPxX, deltaPxY) >= 4) {
+        movedBeyondThreshold = true;
+        justDraggedRef.current = true;
+      }
+
+      const { midi: nextMidi, startStep: nextStartStep } = computeMovedNotePosition({
+        initialMidi,
+        initialStartStep,
+        durationSteps: targetNote.durationSteps,
+        totalSteps,
+        snapStep,
+        deltaPxX,
+        deltaPxY,
+        stepWidthPx,
+        rowHeightPx: PITCH_ROW_HEIGHT_PX,
+      });
+
+      if (nextStartStep === lastEmittedStartStep && nextMidi === lastEmittedMidi) {
+        return;
+      }
+
+      const pitchChanged = nextMidi !== lastEmittedMidi;
+      lastEmittedStartStep = nextStartStep;
+      lastEmittedMidi = nextMidi;
+      justDraggedRef.current = true;
+
+      upsertPianoNote(patternId, channelId, {
+        ...targetNote,
+        midi: nextMidi,
+        startStep: nextStartStep,
+      });
+
+      if (pitchChanged) {
+        const nowMs = Date.now();
+        if (nowMs - lastAuditionTimeMs >= 75) {
+          lastAuditionTimeMs = nowMs;
+          void handleAuditionPitch(nextMidi);
+        }
+      }
+    };
+
+    const handleMouseUp = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      if (justDraggedRef.current || movedBeyondThreshold) {
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
+
   const handleResizeNoteStart = (noteId: string, startClientX: number) => {
     if (!activePattern || !selectedChannel) return;
 
@@ -383,7 +468,7 @@ export function PianoRoll() {
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
               C2–C7 (5 octaves) &middot; {totalSteps} steps &middot; {notes.length} note(s)
-              &middot; Drag note to resize, click to remove
+              &middot; Drag note to move, right edge to resize, click to remove
             </p>
           </div>
 
@@ -715,9 +800,10 @@ export function PianoRoll() {
                           }
                         }}
                         onMouseDown={(e) => {
+                          if (e.button !== 0) return;
                           e.preventDefault();
                           e.stopPropagation();
-                          handleResizeNoteStart(note.id, e.clientX);
+                          handleMoveNoteStart(note.id, e.clientX, e.clientY);
                         }}
                         style={{
                           left: `${leftPct}%`,
@@ -726,13 +812,25 @@ export function PianoRoll() {
                           backgroundColor: selectedChannel?.color,
                           opacity: 0.96,
                         }}
-                        className={`absolute top-[1px] bottom-[1px] z-[5] flex cursor-ew-resize items-center overflow-hidden rounded-sm border-r border-black/30 text-left text-[9px] font-bold text-slate-950 shadow-sm transition-[filter] hover:brightness-110 ${
-                          note.durationSteps >= 0.5 ? "pl-1" : "pl-0"
+                        className={`group/note absolute top-[1px] bottom-[1px] z-[5] flex cursor-grab items-center overflow-hidden rounded-sm border-r border-black/30 text-left text-[9px] font-bold text-slate-950 shadow-sm transition-[filter] hover:brightness-110 active:cursor-grabbing ${
+                          note.durationSteps >= 0.5 ? "pr-2 pl-1" : "pl-0"
                         }`}
                       >
                         {note.durationSteps >= 0.5 ? (
-                          <span className="truncate">{row.label}</span>
+                          <span className="pointer-events-none truncate">{row.label}</span>
                         ) : null}
+                        <span
+                          role="presentation"
+                          title="Drag right edge to resize duration"
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleResizeNoteStart(note.id, e.clientX);
+                          }}
+                          className="absolute top-0 right-0 bottom-0 w-2 max-w-[45%] cursor-ew-resize transition-colors hover:bg-black/20"
+                        />
                       </div>
                     );
                   })}

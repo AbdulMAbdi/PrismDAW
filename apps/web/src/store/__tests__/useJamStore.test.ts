@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   clampPianoMidi,
+  computeMovedNotePosition,
   createDefaultRoomSnapshot,
   DEFAULT_CHANNEL_ORDER,
   DEFAULT_CHANNEL_VOLUME,
@@ -543,6 +544,60 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
         durationSteps: 0.125,
       });
       expect(useJamStore.getState().lastNoteDurationSteps).toBe(0.125);
+    });
+
+    it("computes moved note pitch/position across fractional snaps and updates in-place by note.id", () => {
+      // Dragging right by 1.25 steps (stepWidth=40 -> 50px) and up by 2 rows (-50px) at 1/4 snap
+      expect(
+        computeMovedNotePosition({
+          initialMidi: 60,
+          initialStartStep: 1,
+          durationSteps: 0.5,
+          totalSteps: 16,
+          snapStep: 0.25,
+          deltaPxX: 50,
+          deltaPxY: -50,
+          stepWidthPx: 40,
+          rowHeightPx: 25,
+        }),
+      ).toEqual({ midi: 62, startStep: 2.25 });
+
+      // Clamps to [PIANO_ROLL_MIN_MIDI, PIANO_ROLL_MAX_MIDI] and [0, totalSteps - durationSteps]
+      expect(
+        computeMovedNotePosition({
+          initialMidi: 95,
+          initialStartStep: 14,
+          durationSteps: 1.5,
+          totalSteps: 16,
+          snapStep: 0.125,
+          deltaPxX: 400,
+          deltaPxY: -200,
+          stepWidthPx: 40,
+          rowHeightPx: 25,
+        }),
+      ).toEqual({ midi: 96, startStep: 14.5 });
+
+      // Moving an existing note via upsertPianoNote preserves id without duplicating
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "move-target",
+        midi: 60,
+        startStep: 2,
+        durationSteps: 1,
+        velocity: 0.85,
+      });
+      useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+        id: "move-target",
+        midi: 64,
+        startStep: 3.125,
+        durationSteps: 1,
+        velocity: 0.85,
+      });
+
+      const movedNotes = (useJamStore.getState().patterns["pat-1"]?.notesByChannel.piano ?? []).filter(
+        (n) => n.id === "move-target",
+      );
+      expect(movedNotes).toHaveLength(1);
+      expect(movedNotes[0]).toMatchObject({ midi: 64, startStep: 3.125, durationSteps: 1 });
     });
   });
 });

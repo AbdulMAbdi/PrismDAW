@@ -55,6 +55,40 @@ export function normalizePianoNoteTiming(
     return { startStep: safeStart, durationSteps: safeDuration };
 }
 
+/**
+ * Computes a moved PianoNote's snapped fractional startStep and clamped MIDI pitch
+ * from pointer drag deltas (positive deltaPxY moves downward toward lower MIDI pitches).
+ */
+export function computeMovedNotePosition(params: {
+    initialMidi: number;
+    initialStartStep: number;
+    durationSteps: number;
+    totalSteps: number;
+    snapStep: number;
+    deltaPxX: number;
+    deltaPxY: number;
+    stepWidthPx: number;
+    rowHeightPx: number;
+}): { midi: number; startStep: number } {
+    const safeSnap =
+        Number.isFinite(params.snapStep) && params.snapStep > 0 ? params.snapStep : 1;
+    const safeStepWidth = Math.max(1, params.stepWidthPx);
+    const safeRowHeight = Math.max(1, params.rowHeightPx);
+
+    const deltaSteps = roundStep(
+        Math.round(params.deltaPxX / safeStepWidth / safeSnap) * safeSnap,
+    );
+    const maxStartStep = roundStep(Math.max(0, params.totalSteps - params.durationSteps));
+    const startStep = roundStep(
+        Math.max(0, Math.min(maxStartStep, params.initialStartStep + deltaSteps)),
+    );
+
+    const deltaSemitones = -Math.round(params.deltaPxY / safeRowHeight);
+    const midi = clampPianoMidi(params.initialMidi + deltaSemitones);
+
+    return { midi, startStep };
+}
+
 export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "kick", label: "Kick 808", kind: "kick", category: "percussion", defaultColor: "#22d3ee" },
     { id: "snare", label: "Snare Clap", kind: "snare", category: "percussion", defaultColor: "#f472b6" },
