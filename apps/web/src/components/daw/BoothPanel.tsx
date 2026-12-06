@@ -175,7 +175,7 @@ export function BoothPanel() {
 
   return (
     <section
-      aria-label="Minimal Booth"
+      aria-label="Booth Takes"
       className="daw-panel min-w-0 rounded-xl p-3 sm:p-4"
     >
       {/* Compact Header Bar */}
@@ -194,13 +194,9 @@ export function BoothPanel() {
               {isExpanded ? "▼" : "▶"}
             </span>
             <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-primary)]">
-              Minimal Booth Takes
+              Booth Takes
             </h2>
           </button>
-
-          <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-            v1.5 Editor
-          </span>
 
           {boothRecording ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-stop)]/50 bg-[var(--accent-stop)]/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-stop)]">
@@ -210,7 +206,7 @@ export function BoothPanel() {
           ) : (
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
               {boothClips.length === 0
-                ? "No takes — record from Voice sidebar"
+                ? "No takes yet — record from the sidebar to get started"
                 : `${boothClips.length} ${boothClips.length === 1 ? "take" : "takes"}`}
             </span>
           )}

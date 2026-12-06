@@ -12,6 +12,7 @@ import {
 import { getAllBoothBuffers } from "@/audio/boothCapture";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
+import { StudioHelpModal } from "@/components/daw/StudioHelpModal";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
 import { normalizeChannelsOrder } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
@@ -72,6 +73,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
 
   useEffect(() => {
     setTransportBpm(bpm);
@@ -583,6 +585,22 @@ export function TransportBar({ roomId }: { roomId: string }) {
               {isExportingWav ? "Rendering..." : "Export .wav"}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setIsHelpModalOpen(true)}
+              aria-label="Open Prism Studio Help"
+              title="Controls, shortcuts & workflow guide"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-3.5 w-3.5 items-center justify-center rounded-full border border-current font-mono text-[10px] leading-none"
+              >
+                ?
+              </span>
+              <span>Help</span>
+            </button>
+
             <ThemeSelect />
           </div>
         </div>
@@ -598,6 +616,11 @@ export function TransportBar({ roomId }: { roomId: string }) {
       </header>
 
       {/* Save / Load Project Modal */}
+      <StudioHelpModal
+        isOpen={isHelpModalOpen}
+        onClose={() => setIsHelpModalOpen(false)}
+      />
+
       {isProjectModalOpen ? (
         <div
           role="dialog"

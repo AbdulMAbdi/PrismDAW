@@ -202,12 +202,15 @@ export function LandingSoundstage() {
   const [isJoining, setIsJoining] = useState(false);
 
   const [activePillId, setActivePillId] = useState<string | null>(null);
+  const [isStarterGroovePlaying, setIsStarterGroovePlaying] = useState(false);
   const [isSpecsOpen, setIsSpecsOpen] = useState(false);
 
   const pulseRef = useRef<SpectrumPulseState>({ low: 0, mid: 0, high: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
   const synthRef = useRef<SynthEngine | null>(null);
   const activePillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const grooveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const grooveStepRef = useRef(0);
 
   // Hydrate saved/generated session identity safely after mount to avoid SSR hydration mismatch
   useEffect(() => {
@@ -220,9 +223,13 @@ export function LandingSoundstage() {
     };
   }, []);
 
-  // Clean up preview audio context & pill highlight timer on unmount
+  // Clean up preview audio context, starter groove & pill highlight timer on unmount
   useEffect(() => {
     return () => {
+      if (grooveTimerRef.current !== null) {
+        clearInterval(grooveTimerRef.current);
+        grooveTimerRef.current = null;
+      }
       if (activePillTimerRef.current !== null) {
         clearTimeout(activePillTimerRef.current);
       }
@@ -287,6 +294,80 @@ export function LandingSoundstage() {
       pill.play(synth, ctx.currentTime + 0.02);
     } catch (err) {
       console.error("[Audition error]", pill.id, err);
+    }
+  };
+
+  const stopStarterGroove = () => {
+    if (grooveTimerRef.current !== null) {
+      clearInterval(grooveTimerRef.current);
+      grooveTimerRef.current = null;
+    }
+    grooveStepRef.current = 0;
+    setIsStarterGroovePlaying(false);
+  };
+
+  const handleToggleStarterGroove = async () => {
+    if (isStarterGroovePlaying) {
+      stopStarterGroove();
+      return;
+    }
+
+    if (typeof window === "undefined") return;
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+        synthRef.current = new SynthEngine(audioCtxRef.current);
+      }
+
+      const ctx = audioCtxRef.current;
+      const synth = synthRef.current;
+      if (!ctx || !synth) return;
+
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+
+      grooveStepRef.current = 0;
+      setIsStarterGroovePlaying(true);
+
+      const triggerGrooveStep = () => {
+        const step = grooveStepRef.current % 16;
+        const t = ctx.currentTime + 0.02;
+
+        if (step === 0 || step === 6 || step === 10) {
+          synth.triggerKick(t, 0.9, 0.04);
+          pulseRef.current.low = 1.0;
+        }
+        if (step === 4 || step === 12) {
+          synth.triggerSnare(t, 0.8, 0.14);
+          pulseRef.current.mid = 0.85;
+        }
+        if (step % 2 === 0) {
+          synth.triggerHiHat(t, step % 4 === 2 ? 0.55 : 0.35, 0.05);
+          pulseRef.current.high = Math.max(pulseRef.current.high, 0.65);
+        }
+        if (step === 0 || step === 8) {
+          const chord = step === 0 ? [261.63, 311.13, 392.0] : [233.08, 293.66, 349.23];
+          for (const freq of chord) {
+            synth.triggerPiano(t, freq, 0.5, 0.35, 0.25);
+          }
+          pulseRef.current.mid = 0.95;
+        }
+
+        grooveStepRef.current += 1;
+      };
+
+      triggerGrooveStep();
+      grooveTimerRef.current = setInterval(triggerGrooveStep, 125); // 120 BPM 16th-note groove
+    } catch (err) {
+      console.error("[Starter groove error]", err);
+      stopStarterGroove();
     }
   };
 
@@ -441,11 +522,30 @@ export function LandingSoundstage() {
 
         </div>
 
-        {/* Interactive Instrument Audition Pills */}
+        {/* Interactive Instrument Audition Pills & Starter Beat Preview */}
         <div className="mt-4 flex w-full max-w-5xl flex-col items-center gap-2.5">
-          <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-[var(--text-muted)] uppercase">
-            Tap a voice to audition live synthesis
-          </span>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-[var(--text-muted)] uppercase">
+              Tap a voice or preview a starter beat
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleToggleStarterGroove()}
+              aria-pressed={isStarterGroovePlaying}
+              style={
+                isStarterGroovePlaying
+                  ? {
+                      borderColor: "var(--accent-play)",
+                      color: "var(--accent-play)",
+                    }
+                  : undefined
+              }
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface-translucent)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)] backdrop-blur-md transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+            >
+              <span aria-hidden="true">{isStarterGroovePlaying ? "■" : "▶"}</span>
+              <span>{isStarterGroovePlaying ? "Stop Starter Beat" : "Play Starter Beat"}</span>
+            </button>
+          </div>
           <div
             role="group"
             aria-label="Audition procedural studio instruments"
@@ -501,7 +601,7 @@ export function LandingSoundstage() {
 
           <div className="flex items-center gap-4">
             <span className="hidden font-mono text-[11px] md:inline">
-              Web Audio &middot; WebGL2 &middot; Durable Objects &middot; WebRTC
+              &copy; 2026 Prism Digital Studios
             </span>
             <button
               type="button"

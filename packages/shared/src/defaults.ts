@@ -2,6 +2,7 @@ import type {
     Channel,
     InstrumentPreset,
     Pattern,
+    PianoNote,
     SongClip,
     Step,
     TransportState,
@@ -87,6 +88,176 @@ export function computeMovedNotePosition(params: {
     const midi = clampPianoMidi(params.initialMidi + deltaSemitones);
 
     return { midi, startStep };
+}
+
+export interface ClipboardPianoNote {
+    midiOffset: number;
+    stepOffset: number;
+    durationSteps: number;
+    velocity: number;
+}
+
+/**
+ * Computes a clamped group (deltaMidi, deltaStep) for moving multiple selected notes
+ * together so no note leaves [PIANO_ROLL_MIN_MIDI, PIANO_ROLL_MAX_MIDI] or [0, totalSteps].
+ */
+export function computeGroupMoveDelta(params: {
+    notes: ReadonlyArray<Pick<PianoNote, "midi" | "startStep" | "durationSteps">>;
+    totalSteps: number;
+    snapStep: number;
+    deltaPxX: number;
+    deltaPxY: number;
+    stepWidthPx: number;
+    rowHeightPx: number;
+}): { deltaMidi: number; deltaStep: number } {
+    if (params.notes.length === 0) {
+        return { deltaMidi: 0, deltaStep: 0 };
+    }
+
+    const safeSnap =
+        Number.isFinite(params.snapStep) && params.snapStep > 0 ? params.snapStep : 1;
+    const safeStepWidth = Math.max(1, params.stepWidthPx);
+    const safeRowHeight = Math.max(1, params.rowHeightPx);
+
+    const rawDeltaStep = roundStep(
+        Math.round(params.deltaPxX / safeStepWidth / safeSnap) * safeSnap,
+    );
+    const rawDeltaMidi = -Math.round(params.deltaPxY / safeRowHeight);
+
+    let minMidi = PIANO_ROLL_MAX_MIDI;
+    let maxMidi = PIANO_ROLL_MIN_MIDI;
+    let minStartStep = params.totalSteps;
+    let maxEndStep = 0;
+
+    for (const note of params.notes) {
+        if (note.midi < minMidi) minMidi = note.midi;
+        if (note.midi > maxMidi) maxMidi = note.midi;
+        if (note.startStep < minStartStep) minStartStep = note.startStep;
+        const endStep = roundStep(note.startStep + note.durationSteps);
+        if (endStep > maxEndStep) maxEndStep = endStep;
+    }
+
+    const minAllowedDeltaMidi = PIANO_ROLL_MIN_MIDI - minMidi;
+    const maxAllowedDeltaMidi = PIANO_ROLL_MAX_MIDI - maxMidi;
+    const deltaMidi = Math.max(
+        minAllowedDeltaMidi,
+        Math.min(maxAllowedDeltaMidi, rawDeltaMidi),
+    );
+
+    const minAllowedDeltaStep = roundStep(-minStartStep);
+    const maxAllowedDeltaStep = roundStep(Math.max(0, params.totalSteps - maxEndStep));
+    const deltaStep = roundStep(
+        Math.max(minAllowedDeltaStep, Math.min(maxAllowedDeltaStep, rawDeltaStep)),
+    );
+
+    return { deltaMidi, deltaStep };
+}
+
+/**
+ * Returns IDs of notes intersecting a marquee selection rectangle in (midi, step) space.
+ */
+export function selectNotesInMarquee(
+    notes: ReadonlyArray<Pick<PianoNote, "id" | "midi" | "startStep" | "durationSteps">>,
+    box: { minMidi: number; maxMidi: number; minStep: number; maxStep: number },
+): string[] {
+    const lowMidi = Math.min(box.minMidi, box.maxMidi);
+    const highMidi = Math.max(box.minMidi, box.maxMidi);
+    const lowStep = Math.min(box.minStep, box.maxStep);
+    const highStep = Math.max(box.minStep, box.maxStep);
+
+    return notes
+        .filter((note) => {
+            if (note.midi < lowMidi || note.midi > highMidi) return false;
+            const noteEnd = roundStep(note.startStep + note.durationSteps);
+            if (lowStep === highStep) {
+                return lowStep >= note.startStep && lowStep <= noteEnd;
+            }
+            return note.startStep < highStep && noteEnd > lowStep;
+        })
+        .map((note) => note.id);
+}
+
+/**
+ * Copies selected notes into relative clipboard offsets anchored to the earliest note's
+ * startStep and pitch.
+ */
+export function copyNotesToClipboard(
+    notes: ReadonlyArray<Pick<PianoNote, "midi" | "startStep" | "durationSteps" | "velocity">>,
+): ClipboardPianoNote[] {
+    if (notes.length === 0) return [];
+    const sorted = [...notes].sort(
+        (a, b) => a.startStep - b.startStep || a.midi - b.midi,
+    );
+    const anchor = sorted[0]!;
+    return sorted.map((note) => ({
+        midiOffset: note.midi - anchor.midi,
+        stepOffset: roundStep(note.startStep - anchor.startStep),
+        durationSteps: roundStep(note.durationSteps),
+        velocity: note.velocity,
+    }));
+}
+
+/**
+ * Materializes clipboard notes anchored at (anchorMidi, anchorStep), snapping the anchor
+ * to snapStep and clamping every pasted note within valid MIDI and pattern step bounds.
+ */
+export function buildPastedNotes(params: {
+    clipboard: readonly ClipboardPianoNote[];
+    anchorMidi: number;
+    anchorStep: number;
+    totalSteps: number;
+    snapStep: number;
+}): Array<Omit<PianoNote, "id">> {
+    if (params.clipboard.length === 0) return [];
+
+    const safeSnap =
+        Number.isFinite(params.snapStep) && params.snapStep > 0 ? params.snapStep : 1;
+    const snappedAnchorStep = roundStep(
+        Math.max(
+            0,
+            Math.min(
+                roundStep(params.totalSteps - PIANO_ROLL_MIN_STEP_SIZE),
+                Math.floor(Math.max(0, params.anchorStep) / safeSnap) * safeSnap,
+            ),
+        ),
+    );
+    const safeAnchorMidi = clampPianoMidi(params.anchorMidi);
+
+    const results: Array<Omit<PianoNote, "id">> = [];
+    for (const item of params.clipboard) {
+        const rawStart = roundStep(snappedAnchorStep + item.stepOffset);
+        if (rawStart >= params.totalSteps) continue;
+        const timing = normalizePianoNoteTiming(rawStart, item.durationSteps, params.totalSteps);
+        results.push({
+            midi: clampPianoMidi(safeAnchorMidi + item.midiOffset),
+            startStep: timing.startStep,
+            durationSteps: timing.durationSteps,
+            velocity: item.velocity,
+        });
+    }
+    return results;
+}
+
+/**
+ * Atomically transposes a group of selected notes by ±1 octave (±12 semitones).
+ * Returns null (no-op) if ANY selected note would fall outside [PIANO_ROLL_MIN_MIDI, PIANO_ROLL_MAX_MIDI].
+ */
+export function shiftNotesByOctave<T extends Pick<PianoNote, "midi">>(
+    notes: readonly T[],
+    direction: 1 | -1,
+): T[] | null {
+    if (notes.length === 0) return null;
+    const semitones = direction * 12;
+    for (const note of notes) {
+        const nextMidi = note.midi + semitones;
+        if (nextMidi < PIANO_ROLL_MIN_MIDI || nextMidi > PIANO_ROLL_MAX_MIDI) {
+            return null;
+        }
+    }
+    return notes.map((note) => ({
+        ...note,
+        midi: note.midi + semitones,
+    }));
 }
 
 export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [

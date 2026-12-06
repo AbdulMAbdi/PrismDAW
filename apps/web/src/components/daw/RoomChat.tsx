@@ -72,7 +72,7 @@ export function RoomChat({ collapsible = false }: RoomChatProps) {
       >
         {chatMessages.length === 0 ? (
           <p className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-control)] p-4 text-center text-[var(--text-muted)]">
-            Studio chat ready. Connect WebSocket to stream live messages.
+            Studio chat ready. Live messages stream here once connected.
           </p>
         ) : (
           chatMessages.map((msg) => (

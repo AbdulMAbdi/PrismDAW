@@ -182,7 +182,7 @@ export function ChannelRack() {
         </div>
       </div>
 
-      <div className="daw-scroll w-full overflow-x-auto pb-1">
+      <div className="daw-scroll min-h-0 max-h-72 w-full overflow-x-auto overflow-y-auto pr-1 pb-1 sm:max-h-80">
         <div className="w-max min-w-full space-y-2">
           {orderedChannels.map((channel, index) => {
             const steps = activePattern.stepsByChannel[channel.id] ?? [];

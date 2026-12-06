@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  buildPastedNotes,
   clampPianoMidi,
+  computeGroupMoveDelta,
   computeMovedNotePosition,
+  copyNotesToClipboard,
   createDefaultRoomSnapshot,
   DEFAULT_CHANNEL_ORDER,
   DEFAULT_CHANNEL_VOLUME,
@@ -13,6 +16,8 @@ import {
   PIANO_ROLL_MAX_MIDI,
   PIANO_ROLL_MIN_MIDI,
   roundStep,
+  selectNotesInMarquee,
+  shiftNotesByOctave,
 } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 
@@ -598,6 +603,108 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       );
       expect(movedNotes).toHaveLength(1);
       expect(movedNotes[0]).toMatchObject({ midi: 64, startStep: 3.125, durationSteps: 1 });
+    });
+
+    it("clamps group moves, intersects marquee selections, and copies/pastes relative offsets at hover location", () => {
+      const chord = [
+        { id: "c1", midi: 60, startStep: 1, durationSteps: 0.5, velocity: 0.85 },
+        { id: "c2", midi: 64, startStep: 1.5, durationSteps: 0.5, velocity: 0.8 },
+        { id: "c3", midi: 95, startStep: 14, durationSteps: 1.5, velocity: 0.9 },
+      ];
+
+      // Group move clamps so highest note (95) stops at 96 (+1) and rightmost end (15.5) stops at 16 (+0.5)
+      expect(
+        computeGroupMoveDelta({
+          notes: chord,
+          totalSteps: 16,
+          snapStep: 0.25,
+          deltaPxX: 200,
+          deltaPxY: -200,
+          stepWidthPx: 40,
+          rowHeightPx: 25,
+        }),
+      ).toEqual({ deltaMidi: 1, deltaStep: 0.5 });
+
+      // Marquee selection finds intersecting notes
+      expect(
+        selectNotesInMarquee(chord, {
+          minMidi: 60,
+          maxMidi: 70,
+          minStep: 1.25,
+          maxStep: 1.75,
+        }),
+      ).toEqual(["c1", "c2"]);
+
+      // Copy relative offsets and paste at mouse hover location (step 4.3 -> 4.25 at 1/4 snap, midi 72)
+      const clip = copyNotesToClipboard([chord[0]!, chord[1]!]);
+      expect(clip).toEqual([
+        { midiOffset: 0, stepOffset: 0, durationSteps: 0.5, velocity: 0.85 },
+        { midiOffset: 4, stepOffset: 0.5, durationSteps: 0.5, velocity: 0.8 },
+      ]);
+
+      const pasted = buildPastedNotes({
+        clipboard: clip,
+        anchorMidi: 72,
+        anchorStep: 4.3,
+        totalSteps: 16,
+        snapStep: 0.25,
+      });
+      expect(pasted).toEqual([
+        { midi: 72, startStep: 4.25, durationSteps: 0.5, velocity: 0.85 },
+        { midi: 76, startStep: 4.75, durationSteps: 0.5, velocity: 0.8 },
+      ]);
+
+      // Pasting near MIDI ceiling & pattern end clamps cleanly
+      const edgePasted = buildPastedNotes({
+        clipboard: clip,
+        anchorMidi: 95,
+        anchorStep: 15.25,
+        totalSteps: 16,
+        snapStep: 0.25,
+      });
+      expect(edgePasted).toEqual([
+        { midi: 95, startStep: 15.25, durationSteps: 0.5, velocity: 0.85 },
+        { midi: 96, startStep: 15.75, durationSteps: 0.25, velocity: 0.8 },
+      ]);
+    });
+
+    it("transposes selected notes atomically by ±1 octave and performs no-op if any note exceeds C2..C7", () => {
+      const chord = [
+        { id: "o1", midi: 48, startStep: 0, durationSteps: 1, velocity: 0.85 },
+        { id: "o2", midi: 60, startStep: 1, durationSteps: 1, velocity: 0.85 },
+      ];
+
+      expect(shiftNotesByOctave(chord, 1)).toEqual([
+        { id: "o1", midi: 60, startStep: 0, durationSteps: 1, velocity: 0.85 },
+        { id: "o2", midi: 72, startStep: 1, durationSteps: 1, velocity: 0.85 },
+      ]);
+
+      expect(shiftNotesByOctave(chord, -1)).toEqual([
+        { id: "o1", midi: 36, startStep: 0, durationSteps: 1, velocity: 0.85 },
+        { id: "o2", midi: 48, startStep: 1, durationSteps: 1, velocity: 0.85 },
+      ]);
+
+      // Atomic no-op near C7 (96): 85 + 12 = 97 > 96 -> returns null without shifting 60
+      expect(
+        shiftNotesByOctave(
+          [
+            { id: "high1", midi: 60, startStep: 0, durationSteps: 1, velocity: 0.8 },
+            { id: "high2", midi: 85, startStep: 1, durationSteps: 1, velocity: 0.8 },
+          ],
+          1,
+        ),
+      ).toBeNull();
+
+      // Atomic no-op near C2 (36): 47 - 12 = 35 < 36 -> returns null without shifting 60
+      expect(
+        shiftNotesByOctave(
+          [
+            { id: "low1", midi: 47, startStep: 0, durationSteps: 1, velocity: 0.8 },
+            { id: "low2", midi: 60, startStep: 1, durationSteps: 1, velocity: 0.8 },
+          ],
+          -1,
+        ),
+      ).toBeNull();
     });
   });
 });
