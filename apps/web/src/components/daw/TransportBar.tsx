@@ -12,6 +12,7 @@ import {
 import { getAllBoothBuffers } from "@/audio/boothCapture";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
+import { FeedbackModal } from "@/components/daw/FeedbackModal";
 import { StudioHelpModal } from "@/components/daw/StudioHelpModal";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
 import { normalizeChannelsOrder } from "@/lib/channelOrder";
@@ -74,6 +75,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
+  const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
 
   useEffect(() => {
     setTransportBpm(bpm);
@@ -615,11 +617,22 @@ export function TransportBar({ roomId }: { roomId: string }) {
         />
       </header>
 
-      {/* Save / Load Project Modal */}
+      {/* Help & Feedback Modals */}
       <StudioHelpModal
         isOpen={isHelpModalOpen}
         onClose={() => setIsHelpModalOpen(false)}
+        onOpenFeedback={() => {
+          setIsHelpModalOpen(false);
+          setIsFeedbackModalOpen(true);
+        }}
       />
+
+      <FeedbackModal
+        isOpen={isFeedbackModalOpen}
+        onClose={() => setIsFeedbackModalOpen(false)}
+      />
+
+      {/* Save / Load Project Modal */}
 
       {isProjectModalOpen ? (
         <div

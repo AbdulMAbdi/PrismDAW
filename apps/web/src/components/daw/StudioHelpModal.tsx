@@ -5,9 +5,10 @@ import { useEffect } from "react";
 interface StudioHelpModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenFeedback?: () => void;
 }
 
-export function StudioHelpModal({ isOpen, onClose }: StudioHelpModalProps) {
+export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpModalProps) {
   // Capture-phase keydown guard: Escape closes modal, and studio shortcuts don't bleed through
   useEffect(() => {
     if (!isOpen) return;
@@ -65,13 +66,24 @@ export function StudioHelpModal({ isOpen, onClose }: StudioHelpModalProps) {
               Controls, Piano Roll shortcuts, Minimal Booth workflow &amp; collaboration
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            Close (Esc)
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenFeedback ? (
+              <button
+                type="button"
+                onClick={onOpenFeedback}
+                className="rounded-md border border-[var(--accent-primary)]/50 bg-[var(--accent-primary)]/15 px-2.5 py-1 text-xs font-semibold text-[var(--accent-primary)] transition hover:bg-[var(--accent-primary)]/25"
+              >
+                Send Feedback
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              Close (Esc)
+            </button>
+          </div>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">

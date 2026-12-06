@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { createStudioSessionPath } from "@/components/daw/StartSessionButton";
+import { FeedbackModal } from "@/components/daw/FeedbackModal";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
 import {
   PrismaticStageCanvas,
@@ -204,6 +205,7 @@ export function LandingSoundstage() {
   const [activePillId, setActivePillId] = useState<string | null>(null);
   const [isStarterGroovePlaying, setIsStarterGroovePlaying] = useState(false);
   const [isSpecsOpen, setIsSpecsOpen] = useState(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   const pulseRef = useRef<SpectrumPulseState>({ low: 0, mid: 0, high: 0 });
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -605,6 +607,13 @@ export function LandingSoundstage() {
             </span>
             <button
               type="button"
+              onClick={() => setIsFeedbackOpen(true)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              Send Feedback
+            </button>
+            <button
+              type="button"
               onClick={() => setIsSpecsOpen(true)}
               className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
@@ -661,6 +670,11 @@ export function LandingSoundstage() {
           </div>
         </div>
       ) : null}
+
+      <FeedbackModal
+        isOpen={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+      />
     </div>
   );
 }

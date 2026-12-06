@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@prismdaw/shared": "workspace:*",
+    "@sentry/nextjs": "^11.23.0",
     "drizzle-orm": "^0.44.0",
     "next": "^16.0.0",
     "postgres": "^3.4.5",
