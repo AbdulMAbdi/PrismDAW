@@ -15,10 +15,44 @@ export const PIANO_ROLL_MIN_MIDI = 36; // C2
 export const PIANO_ROLL_MAX_MIDI = 96; // C7
 export const PIANO_ROLL_DEFAULT_CENTER_MIDI = 54; // F#3 (centers C3–C4)
 export const PIANO_ROLL_BASS_CENTER_MIDI = 44; // G#2 (centers C2–C3)
+export const PIANO_ROLL_SNAP_OPTIONS = [1, 0.5, 0.25, 0.125] as const;
+export const PIANO_ROLL_MIN_STEP_SIZE = 0.125;
 
 export function clampPianoMidi(midi: number): number {
     if (!Number.isFinite(midi)) return PIANO_ROLL_DEFAULT_CENTER_MIDI;
     return Math.max(PIANO_ROLL_MIN_MIDI, Math.min(PIANO_ROLL_MAX_MIDI, Math.round(midi)));
+}
+
+/**
+ * Rounds fractional step positions/durations to 3 decimal places (sufficient for 1/8 step = 0.125)
+ * to eliminate IEEE-754 floating-point drift such as 0.30000000000000004.
+ */
+export function roundStep(value: number): number {
+    if (!Number.isFinite(value)) return 0;
+    return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Clamps and rounds a PianoNote's fractional startStep and durationSteps within a pattern's length.
+ */
+export function normalizePianoNoteTiming(
+    startStep: number,
+    durationSteps: number,
+    patternLengthSteps: number,
+): { startStep: number; durationSteps: number } {
+    const safeLength = Math.max(1, Number.isFinite(patternLengthSteps) ? patternLengthSteps : 16);
+    const maxStart = Math.max(0, roundStep(safeLength - PIANO_ROLL_MIN_STEP_SIZE));
+    const safeStart = roundStep(
+        Math.max(0, Math.min(maxStart, Number.isFinite(startStep) ? startStep : 0)),
+    );
+    const maxDuration = Math.max(PIANO_ROLL_MIN_STEP_SIZE, roundStep(safeLength - safeStart));
+    const safeDuration = roundStep(
+        Math.max(
+            PIANO_ROLL_MIN_STEP_SIZE,
+            Math.min(maxDuration, Number.isFinite(durationSteps) ? durationSteps : 1),
+        ),
+    );
+    return { startStep: safeStart, durationSteps: safeDuration };
 }
 
 export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [

@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import {
   clampPianoMidi,
+  normalizePianoNoteTiming,
+  PIANO_ROLL_MIN_STEP_SIZE,
+  roundStep,
   createDefaultReverbByChannel,
   createDefaultRoomSnapshot,
   createDefaultVolumeByChannel,
@@ -689,13 +692,18 @@ export const useJamStore = create<JamStoreState>((set) => ({
       for (const [channelId, notes] of Object.entries(pattern.notesByChannel)) {
         nextNotesByChannel[channelId] = notes
           .filter((note) => note.startStep < nextLength)
-          .map((note) => ({
-            ...note,
-            durationSteps: Math.max(
-              1,
-              Math.min(note.durationSteps, nextLength - note.startStep),
-            ),
-          }));
+          .map((note) => {
+            const timing = normalizePianoNoteTiming(
+              note.startStep,
+              note.durationSteps,
+              nextLength,
+            );
+            return {
+              ...note,
+              startStep: timing.startStep,
+              durationSteps: timing.durationSteps,
+            };
+          });
       }
 
       const isActivePattern = state.transport.activePatternId === patternId;
@@ -795,10 +803,17 @@ export const useJamStore = create<JamStoreState>((set) => ({
       if (isLocalUserSpectator(state)) return state;
       const pattern = state.patterns[patternId];
       if (!pattern) return state;
+      const timing = normalizePianoNoteTiming(
+        note.startStep,
+        note.durationSteps,
+        pattern.lengthSteps,
+      );
       const resolvedNote: PianoNote = {
         ...note,
         id: note.id ?? createNoteId(),
         midi: clampPianoMidi(note.midi),
+        startStep: timing.startStep,
+        durationSteps: timing.durationSteps,
       };
       const existingNotes = pattern.notesByChannel[channelId] ?? [];
       const alreadyExists = existingNotes.some((n) => n.id === resolvedNote.id);
@@ -809,7 +824,9 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
       emitClientMessage({ type: "NOTE_UPSERT", patternId, channelId, note: resolvedNote });
       return {
-        lastNoteDurationSteps: Math.max(1, Math.min(pattern.lengthSteps, note.durationSteps)),
+        lastNoteDurationSteps: roundStep(
+          Math.max(PIANO_ROLL_MIN_STEP_SIZE, Math.min(pattern.lengthSteps, resolvedNote.durationSteps)),
+        ),
         patterns: {
           ...state.patterns,
           [patternId]: {
@@ -1297,13 +1314,14 @@ export const useJamStore = create<JamStoreState>((set) => ({
           for (const [chId, notes] of Object.entries(pattern.notesByChannel)) {
             nextNotesByChannel[chId] = notes
               .filter((n) => n.startStep < nextLength)
-              .map((n) => ({
-                ...n,
-                durationSteps: Math.max(
-                  1,
-                  Math.min(n.durationSteps, nextLength - n.startStep),
-                ),
-              }));
+              .map((n) => {
+                const timing = normalizePianoNoteTiming(n.startStep, n.durationSteps, nextLength);
+                return {
+                  ...n,
+                  startStep: timing.startStep,
+                  durationSteps: timing.durationSteps,
+                };
+              });
           }
           return {
             lastAppliedSeq: message.seq,
@@ -1322,9 +1340,16 @@ export const useJamStore = create<JamStoreState>((set) => ({
         case "NOTE_UPSERT": {
           const pattern = state.patterns[message.patternId];
           if (!pattern) return { lastAppliedSeq: message.seq };
+          const timing = normalizePianoNoteTiming(
+            message.note.startStep,
+            message.note.durationSteps,
+            pattern.lengthSteps,
+          );
           const normalizedNote: PianoNote = {
             ...message.note,
             midi: clampPianoMidi(message.note.midi),
+            startStep: timing.startStep,
+            durationSteps: timing.durationSteps,
           };
           const existing = pattern.notesByChannel[message.channelId] ?? [];
           const hasNote = existing.some((n) => n.id === normalizedNote.id);

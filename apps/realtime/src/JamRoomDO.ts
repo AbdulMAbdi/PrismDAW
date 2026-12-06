@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   clampPianoMidi,
+  normalizePianoNoteTiming,
   createDefaultRoomSnapshot,
   createEmptySteps,
   DEFAULT_CHANNEL_VOLUME,
@@ -119,14 +120,19 @@ function normalizePatternChannels(
     const existingNotes = pattern.notesByChannel?.[channelId] ?? [];
     nextNotes[channelId] = existingNotes
       .filter((n) => n.startStep < pattern.lengthSteps)
-      .map((n) => ({
-        ...n,
-        midi: clampPianoMidi(n.midi),
-        durationSteps: Math.max(
-          1,
-          Math.min(n.durationSteps, pattern.lengthSteps - n.startStep),
-        ),
-      }));
+      .map((n) => {
+        const timing = normalizePianoNoteTiming(
+          n.startStep,
+          n.durationSteps,
+          pattern.lengthSteps,
+        );
+        return {
+          ...n,
+          midi: clampPianoMidi(n.midi),
+          startStep: timing.startStep,
+          durationSteps: timing.durationSteps,
+        };
+      });
 
     nextReverb[channelId] = clampUnit(pattern.reverbByChannel?.[channelId], 0);
     nextVolume[channelId] = resolveChannelPatternVolume(
@@ -585,10 +591,14 @@ export class JamRoomDO extends DurableObject<Env> {
         for (const [channelId, notes] of Object.entries(pattern.notesByChannel)) {
           pattern.notesByChannel[channelId] = notes
             .filter((n) => n.startStep < nextLength)
-            .map((n) => ({
-              ...n,
-              durationSteps: Math.max(1, Math.min(n.durationSteps, nextLength - n.startStep)),
-            }));
+            .map((n) => {
+              const timing = normalizePianoNoteTiming(n.startStep, n.durationSteps, nextLength);
+              return {
+                ...n,
+                startStep: timing.startStep,
+                durationSteps: timing.durationSteps,
+              };
+            });
         }
         pattern.lengthSteps = nextLength;
 
@@ -616,9 +626,16 @@ export class JamRoomDO extends DurableObject<Env> {
         const pattern = this.roomState.patterns[message.patternId];
         if (!pattern) return;
 
+        const timing = normalizePianoNoteTiming(
+          message.note.startStep,
+          message.note.durationSteps,
+          pattern.lengthSteps,
+        );
         const normalizedNote = {
           ...message.note,
           midi: clampPianoMidi(message.note.midi),
+          startStep: timing.startStep,
+          durationSteps: timing.durationSteps,
         };
         const existing = pattern.notesByChannel[message.channelId] ?? [];
         const hasNote = existing.some((n) => n.id === normalizedNote.id);

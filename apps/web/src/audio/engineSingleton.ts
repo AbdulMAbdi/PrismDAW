@@ -1,6 +1,7 @@
 import {
     isMelodicChannel,
     isPercussionChannel,
+    PIANO_ROLL_MIN_STEP_SIZE,
     resolveChannelPatternVolume,
 } from "@prismdaw/shared";
 import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from "@prismdaw/shared";
@@ -191,7 +192,8 @@ function schedulePatternAtStep(
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
 
         for (const note of notes) {
-            if (note.startStep !== stepInPattern) continue;
+            // Schedule any note whose fractional startStep falls inside [stepInPattern, stepInPattern + 1)
+            if (note.startStep < stepInPattern || note.startStep >= stepInPattern + 1) continue;
 
             const freqHz = midiToFrequency(note.midi);
             const sustainMultiplier =
@@ -201,9 +203,13 @@ function schedulePatternAtStep(
                         ? 1.15
                         : 1.0;
 
+            const subStepOffsetSec = (note.startStep - stepInPattern) * stepDurationSec;
             const jitterSec = Math.random() * 0.006;
-            const playTime = eventTime + jitterSec;
-            const durationSec = note.durationSteps * stepDurationSec * sustainMultiplier;
+            const playTime = eventTime + subStepOffsetSec + jitterSec;
+            const durationSec =
+                Math.max(PIANO_ROLL_MIN_STEP_SIZE, note.durationSteps) *
+                stepDurationSec *
+                sustainMultiplier;
 
             if (channel.kind === "piano") {
                 synthEngine.triggerPiano(

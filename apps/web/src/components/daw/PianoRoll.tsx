@@ -1,18 +1,29 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   isMelodicChannel,
   PIANO_ROLL_BASS_CENTER_MIDI,
   PIANO_ROLL_DEFAULT_CENTER_MIDI,
   PIANO_ROLL_MAX_MIDI,
   PIANO_ROLL_MIN_MIDI,
+  PIANO_ROLL_SNAP_OPTIONS,
   resolveChannelPatternVolume,
+  roundStep,
 } from "@prismdaw/shared";
 import { getChannelSortRank } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
 import { getAudioEngine } from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
+
+type SnapStep = (typeof PIANO_ROLL_SNAP_OPTIONS)[number];
+
+const SNAP_LABELS: Record<SnapStep, string> = {
+  1: "1 Step",
+  0.5: "1/2 Step",
+  0.25: "1/4 Step",
+  0.125: "1/8 Step",
+};
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
 const SCALE_MODES = [
@@ -68,13 +79,15 @@ export function PianoRoll() {
   const lastNoteDurationSteps = useJamStore((s) => s.lastNoteDurationSteps);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const gridRef = useRef<HTMLDivElement | null>(null);
+  const stepHeaderTrackRef = useRef<HTMLDivElement | null>(null);
   const justDraggedRef = useRef(false);
   const lastAutoScrollKeyRef = useRef<string | null>(null);
+  const snapOverrideDurationRef = useRef<number | null>(null);
 
   const [showGhostNotes, setShowGhostNotes] = useState(true);
   const [scaleRoot, setScaleRoot] = useState<(typeof NOTE_NAMES)[number]>("C");
   const [scaleMode, setScaleMode] = useState<ScaleMode>("Piano Keys (B/W)");
+  const [snapStep, setSnapStep] = useState<SnapStep>(1);
   const [isExpanded, setIsExpanded] = useState(false);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
@@ -235,13 +248,43 @@ export function PianoRoll() {
 
   const totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);
 
-  const handleCellClick = async (midi: number, stepIndex: number) => {
+  const handleSnapChange = (nextSnap: SnapStep) => {
+    setSnapStep(nextSnap);
+    snapOverrideDurationRef.current = nextSnap;
+  };
+
+  const handleCellClick = async (
+    midi: number,
+    stepIndex: number,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => {
     if (!activePattern || !selectedChannel) return;
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratioWithinCell =
+      rect.width > 0
+        ? Math.max(0, Math.min(0.9999, (event.clientX - rect.left) / rect.width))
+        : 0;
+    const snappedStart = roundStep(
+      Math.max(
+        0,
+        Math.min(
+          roundStep(totalSteps - snapStep),
+          Math.floor((stepIndex + ratioWithinCell) / snapStep) * snapStep,
+        ),
+      ),
+    );
+
+    const preferredDuration = snapOverrideDurationRef.current ?? lastNoteDurationSteps;
+    const maxDuration = roundStep(Math.max(snapStep, totalSteps - snappedStart));
+    const durationSteps = roundStep(
+      Math.max(snapStep, Math.min(preferredDuration, maxDuration)),
+    );
 
     upsertPianoNote(activePattern.id, selectedChannel.id, {
       midi,
-      startStep: stepIndex,
-      durationSteps: Math.max(1, Math.min(lastNoteDurationSteps, totalSteps - stepIndex)),
+      startStep: snappedStart,
+      durationSteps,
       velocity: 0.85,
     });
     await handleAuditionPitch(midi);
@@ -256,24 +299,26 @@ export function PianoRoll() {
     const patternId = activePattern.id;
     const channelId = selectedChannel.id;
     const initialDuration = targetNote.durationSteps;
-    const maxDuration = Math.max(1, totalSteps - targetNote.startStep);
+    const maxDuration = roundStep(Math.max(snapStep, totalSteps - targetNote.startStep));
 
-    const gridWidth = gridRef.current?.getBoundingClientRect().width ?? 680;
-    const stepWidthPx = Math.max(16, (gridWidth - 64) / totalSteps);
+    const trackWidth = stepHeaderTrackRef.current?.getBoundingClientRect().width ?? 616;
+    const stepWidthPx = Math.max(16, trackWidth / totalSteps);
 
+    let lastEmittedDuration = initialDuration;
     justDraggedRef.current = false;
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const deltaPx = moveEvent.clientX - startClientX;
-      const deltaSteps = Math.round(deltaPx / stepWidthPx);
-      const nextDuration = Math.max(
-        1,
-        Math.min(maxDuration, initialDuration + deltaSteps),
+      const deltaSteps = roundStep(Math.round(deltaPx / stepWidthPx / snapStep) * snapStep);
+      const nextDuration = roundStep(
+        Math.max(snapStep, Math.min(maxDuration, initialDuration + deltaSteps)),
       );
 
-      if (nextDuration !== initialDuration) {
-        justDraggedRef.current = true;
-      }
+      if (nextDuration === lastEmittedDuration) return;
+
+      lastEmittedDuration = nextDuration;
+      justDraggedRef.current = true;
+      snapOverrideDurationRef.current = null;
 
       upsertPianoNote(patternId, channelId, {
         ...targetNote,
@@ -284,6 +329,11 @@ export function PianoRoll() {
     const handleMouseUp = () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
+      if (justDraggedRef.current) {
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+      }
     };
 
     window.addEventListener("mousemove", handleMouseMove);
@@ -297,7 +347,13 @@ export function PianoRoll() {
 
   const stepIndices = Array.from({ length: totalSteps }, (_, index) => index);
   const activeStepIndex = currentStep % totalSteps;
-  const gridTemplateColumns = `64px repeat(${totalSteps}, minmax(36px, 1fr))`;
+  const rowLayoutColumns = "64px 1fr";
+  const stepColumnsTemplate = `repeat(${totalSteps}, minmax(36px, 1fr))`;
+  const subStepDivisions = Math.round(1 / snapStep);
+  const subStepGuideGradient =
+    subStepDivisions > 1
+      ? `repeating-linear-gradient(to right, transparent 0, transparent calc(${100 / subStepDivisions}% - 1px), rgba(148, 163, 184, 0.16) calc(${100 / subStepDivisions}% - 1px), rgba(148, 163, 184, 0.16) ${100 / subStepDivisions}%)`
+      : undefined;
 
   return (
     <>
@@ -375,6 +431,19 @@ export function PianoRoll() {
           >
             Ghost Notes: {showGhostNotes ? "On" : "Off"}
           </button>
+
+          <select
+            aria-label="Snap granularity"
+            value={String(snapStep)}
+            onChange={(e) => handleSnapChange(Number(e.target.value) as SnapStep)}
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-control)] px-2 py-1 font-mono text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+          >
+            {PIANO_ROLL_SNAP_OPTIONS.map((option) => (
+              <option key={option} value={String(option)}>
+                Snap: {SNAP_LABELS[option]}
+              </option>
+            ))}
+          </select>
 
           <select
             aria-label="Scale root note"
@@ -478,50 +547,57 @@ export function PianoRoll() {
         <div style={{ minWidth: `max(100%, ${64 + totalSteps * 36}px)` }} className="w-full">
           {/* Step Column Header */}
           <div
-            ref={gridRef}
-            style={{ gridTemplateColumns }}
+            style={{ gridTemplateColumns: rowLayoutColumns }}
             className="sticky top-0 z-20 grid border-b border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] font-mono text-[10px] text-[var(--text-muted)]"
           >
             <div className="sticky left-0 z-30 border-r border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2 py-1.5 text-center font-semibold">
               Pitch
             </div>
-            {stepIndices.map((stepIdx) => {
-              const isBeatStart = stepIdx % 4 === 0;
-              const isPlayhead = isPlaying && activeStepIndex === stepIdx;
-              return (
-                <div
-                  key={stepIdx}
-                  style={
-                    isPlayhead
-                      ? {
-                          backgroundColor: "var(--grid-playhead)",
-                          color: "var(--accent-primary)",
-                        }
-                      : undefined
-                  }
-                  className={`border-r border-[var(--border-subtle)] py-1.5 text-center ${
-                    isPlayhead
-                      ? "font-bold"
-                      : isBeatStart
-                        ? "bg-[var(--bg-control)] font-semibold text-[var(--text-primary)]"
-                        : ""
-                  }`}
-                >
-                  {stepIdx + 1}
-                </div>
-              );
-            })}
+            <div
+              ref={stepHeaderTrackRef}
+              style={{ gridTemplateColumns: stepColumnsTemplate }}
+              className="grid"
+            >
+              {stepIndices.map((stepIdx) => {
+                const isBeatStart = stepIdx % 4 === 0;
+                const isPlayhead = isPlaying && activeStepIndex === stepIdx;
+                return (
+                  <div
+                    key={stepIdx}
+                    style={
+                      isPlayhead
+                        ? {
+                            backgroundColor: "var(--grid-playhead)",
+                            color: "var(--accent-primary)",
+                          }
+                        : undefined
+                    }
+                    className={`border-r border-[var(--border-subtle)] py-1.5 text-center ${
+                      isPlayhead
+                        ? "font-bold"
+                        : isBeatStart
+                          ? "bg-[var(--bg-control)] font-semibold text-[var(--text-primary)]"
+                          : ""
+                    }`}
+                  >
+                    {stepIdx + 1}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Pitch Rows (C7 down to C2 — 61 semitones) */}
           {PIANO_ROLL_ROWS.map((row) => {
             const inScale = isInScale(row.pitchClass, row.isBlackKey);
             const isRoot = isRootPitch(row.pitchClass);
+            const rowNotes = notes.filter((n) => n.midi === row.midi);
+            const rowGhostNotes = ghostNotes.filter((gn) => gn.midi === row.midi);
 
             return (
               <div
                 key={row.midi}
-                style={{ gridTemplateColumns }}
+                style={{ gridTemplateColumns: rowLayoutColumns }}
                 className="grid border-b border-[var(--border-subtle)]"
               >
                 {/* Sticky Left Piano Key Audition Button */}
@@ -549,96 +625,118 @@ export function PianoRoll() {
                   <span className="text-[9px] opacity-60">{row.midi}</span>
                 </button>
 
-                {/* Dynamic Step Cells */}
-                {stepIndices.map((stepIdx) => {
-                  const isBeatStart = stepIdx % 4 === 0;
-                  const isPlayhead = isPlaying && activeStepIndex === stepIdx;
-                  const activeNote = notes.find(
-                    (n) =>
-                      n.midi === row.midi &&
-                      stepIdx >= n.startStep &&
-                      stepIdx < n.startStep + n.durationSteps,
-                  );
-                  const isNoteStart = activeNote?.startStep === stepIdx;
-                  const isNoteEnd =
-                    activeNote !== undefined &&
-                    stepIdx === activeNote.startStep + activeNote.durationSteps - 1;
+                {/* Fractional Note Track: Background Step Cells + Ghost & Active Note Overlays */}
+                <div className="relative h-6">
+                  {/* Background Integer Step Cells */}
+                  <div
+                    style={{ gridTemplateColumns: stepColumnsTemplate }}
+                    className="grid h-full"
+                  >
+                    {stepIndices.map((stepIdx) => {
+                      const isBeatStart = stepIdx % 4 === 0;
+                      const isPlayhead = isPlaying && activeStepIndex === stepIdx;
+                      const cellBackgroundColor = isPlayhead
+                        ? "var(--grid-playhead)"
+                        : isRoot
+                          ? "var(--grid-key-root)"
+                          : inScale
+                            ? isBeatStart
+                              ? "var(--grid-cell-alt)"
+                              : "var(--grid-key-in-scale)"
+                            : "var(--grid-key-out-scale)";
 
-                  const ghostNote = !activeNote
-                    ? ghostNotes.find(
-                        (gn) =>
-                          gn.midi === row.midi &&
-                          stepIdx >= gn.startStep &&
-                          stepIdx < gn.startStep + gn.durationSteps,
-                      )
-                    : undefined;
-
-                  const cellBackgroundColor = activeNote
-                    ? selectedChannel?.color
-                    : isPlayhead
-                      ? "var(--grid-playhead)"
-                      : isRoot
-                        ? "var(--grid-key-root)"
-                        : inScale
-                          ? isBeatStart
-                            ? "var(--grid-cell-alt)"
-                            : "var(--grid-key-in-scale)"
-                          : "var(--grid-key-out-scale)";
-
-                  return (
-                    <button
-                      key={stepIdx}
-                      type="button"
-                      aria-label={`${row.label} step ${stepIdx + 1}`}
-                      onClick={() => {
-                        if (justDraggedRef.current) {
-                          justDraggedRef.current = false;
-                          return;
-                        }
-                        if (activeNote) {
-                          handleDeleteNote(activeNote.id);
-                        } else {
-                          void handleCellClick(row.midi, stepIdx);
-                        }
-                      }}
-                      onMouseDown={(e) =>
-                        activeNote && handleResizeNoteStart(activeNote.id, e.clientX)
-                      }
-                      style={{
-                        backgroundColor: cellBackgroundColor,
-                        opacity: activeNote ? 0.96 : undefined,
-                      }}
-                      className={`relative h-6 text-[9px] font-bold transition ${
-                        activeNote
-                          ? [
-                              "cursor-ew-resize text-slate-950 shadow-sm",
-                              isNoteStart ? "rounded-l-sm pl-1 text-left" : "",
-                              isNoteEnd
-                                ? "rounded-r-sm border-r border-black/30"
-                                : "border-r border-black/15",
-                            ].join(" ")
-                          : [
-                              isBeatStart
-                                ? "border-r border-[var(--border-subtle)] border-l border-l-[var(--border-strong)]"
-                                : "border-r border-[var(--border-subtle)]",
-                              "hover:brightness-110",
-                            ].join(" ")
-                      }`}
-                    >
-                      {!activeNote && ghostNote ? (
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            backgroundColor: ghostNote.ghostColor,
-                            opacity: 0.24,
+                      return (
+                        <button
+                          key={stepIdx}
+                          type="button"
+                          aria-label={`${row.label} step ${stepIdx + 1}`}
+                          onClick={(e) => {
+                            if (justDraggedRef.current) {
+                              justDraggedRef.current = false;
+                              return;
+                            }
+                            void handleCellClick(row.midi, stepIdx, e);
                           }}
-                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            backgroundColor: cellBackgroundColor,
+                            backgroundImage: subStepGuideGradient,
+                          }}
+                          className={`h-6 transition hover:brightness-110 ${
+                            isBeatStart
+                              ? "border-r border-[var(--border-subtle)] border-l border-l-[var(--border-strong)]"
+                              : "border-r border-[var(--border-subtle)]"
+                          }`}
                         />
-                      ) : null}
-                      {isNoteStart ? row.label : null}
-                    </button>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+
+                  {/* Ghost Notes Overlay (visual-only, clicks pass straight through) */}
+                  {rowGhostNotes.map((gn) => {
+                    const leftPct = (gn.startStep / totalSteps) * 100;
+                    const widthPct = (gn.durationSteps / totalSteps) * 100;
+                    return (
+                      <span
+                        key={`ghost-${gn.id}`}
+                        aria-hidden="true"
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          backgroundColor: gn.ghostColor,
+                          opacity: 0.24,
+                        }}
+                        className="pointer-events-none absolute top-0 bottom-0"
+                      />
+                    );
+                  })}
+
+                  {/* Active Channel Notes Overlay (keyed by note.id for fractional placement & multi-note cells) */}
+                  {rowNotes.map((note) => {
+                    const leftPct = (note.startStep / totalSteps) * 100;
+                    const widthPct = (note.durationSteps / totalSteps) * 100;
+                    return (
+                      <div
+                        key={note.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${row.label} at step ${roundStep(note.startStep + 1)} (${note.durationSteps} step)`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (justDraggedRef.current) {
+                            justDraggedRef.current = false;
+                            return;
+                          }
+                          handleDeleteNote(note.id);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Delete" || e.key === "Backspace") {
+                            e.preventDefault();
+                            handleDeleteNote(note.id);
+                          }
+                        }}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleResizeNoteStart(note.id, e.clientX);
+                        }}
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          minWidth: "4px",
+                          backgroundColor: selectedChannel?.color,
+                          opacity: 0.96,
+                        }}
+                        className={`absolute top-[1px] bottom-[1px] z-[5] flex cursor-ew-resize items-center overflow-hidden rounded-sm border-r border-black/30 text-left text-[9px] font-bold text-slate-950 shadow-sm transition-[filter] hover:brightness-110 ${
+                          note.durationSteps >= 0.5 ? "pl-1" : "pl-0"
+                        }`}
+                      >
+                        {note.durationSteps >= 0.5 ? (
+                          <span className="truncate">{row.label}</span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}

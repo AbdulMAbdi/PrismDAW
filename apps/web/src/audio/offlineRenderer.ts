@@ -1,4 +1,4 @@
-import { resolveChannelPatternVolume } from "@prismdaw/shared";
+import { PIANO_ROLL_MIN_STEP_SIZE, resolveChannelPatternVolume } from "@prismdaw/shared";
 import type {
   BoothClip,
   Channel,
@@ -78,7 +78,7 @@ function scheduleMelodicNote(
   const gain = Math.max(0, Math.min(1, note.velocity * channelVolume));
   if (gain <= 0) return;
 
-  const baseDuration = Math.max(1, note.durationSteps) * stepDurationSec;
+  const baseDuration = Math.max(PIANO_ROLL_MIN_STEP_SIZE, note.durationSteps) * stepDurationSec;
   const freqHz = midiToFrequency(note.midi);
 
   switch (channel.kind) {
@@ -142,12 +142,13 @@ function schedulePatternStep(
     if (MELODIC_CHANNELS.has(channel.kind)) {
       const notes = pattern.notesByChannel[channelId] ?? [];
       for (const note of notes) {
-        if (note.startStep === localStep) {
+        if (note.startStep >= localStep && note.startStep < localStep + 1) {
+          const subStepOffsetSec = (note.startStep - localStep) * stepDurationSec;
           scheduleMelodicNote(
             engine,
             channel,
             note,
-            timeSec,
+            timeSec + subStepOffsetSec,
             stepDurationSec,
             channelVolume,
             reverbSend,

@@ -7,9 +7,11 @@ import {
   INSTRUMENT_CATALOG,
   isMelodicChannel,
   isPercussionChannel,
+  normalizePianoNoteTiming,
   normalizeRoomSnapshot,
   PIANO_ROLL_MAX_MIDI,
   PIANO_ROLL_MIN_MIDI,
+  roundStep,
 } from "@prismdaw/shared";
 import { useJamStore } from "@/store/useJamStore";
 
@@ -501,6 +503,46 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
       expect(pianoNotes.find((n) => n.id === "note-c2")?.midi).toBe(36);
       expect(pianoNotes.find((n) => n.id === "note-c7")?.midi).toBe(96);
       expect(pianoNotes.find((n) => n.id === "note-clamped-high")?.midi).toBe(96);
+    });
+
+    it("supports fractional Piano Roll step placement and durations (1/2, 1/4, 1/8) without float drift", () => {
+      expect(roundStep(0.1 + 0.2)).toBe(0.3);
+      expect(roundStep(1.125 + 0.25)).toBe(1.375);
+      expect(normalizePianoNoteTiming(15.875, 0.5, 16)).toEqual({
+        startStep: 15.875,
+        durationSteps: 0.125,
+      });
+
+      const snaps = [
+        { id: "n-half", startStep: 0.5, durationSteps: 0.5 },
+        { id: "n-quarter", startStep: 1.25, durationSteps: 0.25 },
+        { id: "n-eighth", startStep: 1.375, durationSteps: 0.125 },
+      ];
+
+      for (const s of snaps) {
+        useJamStore.getState().upsertPianoNote("pat-1", "piano", {
+          id: s.id,
+          midi: 60,
+          startStep: s.startStep,
+          durationSteps: s.durationSteps,
+          velocity: 0.85,
+        });
+      }
+
+      const pianoNotes = useJamStore.getState().patterns["pat-1"]?.notesByChannel.piano ?? [];
+      expect(pianoNotes.find((n) => n.id === "n-half")).toMatchObject({
+        startStep: 0.5,
+        durationSteps: 0.5,
+      });
+      expect(pianoNotes.find((n) => n.id === "n-quarter")).toMatchObject({
+        startStep: 1.25,
+        durationSteps: 0.25,
+      });
+      expect(pianoNotes.find((n) => n.id === "n-eighth")).toMatchObject({
+        startStep: 1.375,
+        durationSteps: 0.125,
+      });
+      expect(useJamStore.getState().lastNoteDurationSteps).toBe(0.125);
     });
   });
 });
