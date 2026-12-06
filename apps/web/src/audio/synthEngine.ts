@@ -166,18 +166,17 @@ export class SynthEngine {
   // Mono Synth: Sawtooth through a lowpass filter envelope
   triggerSynthNote(
     time: number,
-    freqHz = 220,
+    freqHz: number,
+    durationSec: number,
     velocity = 0.8,
-    reverbSend = 0,
-    durationSec = 0.25,
+    reverbSend = 0
   ): void {
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
-
     const safeDuration = Math.max(0.08, durationSec);
     const stopTime = time + safeDuration;
-
+    const peakGain = Math.max(0, velocity * 0.5);
     osc.type = "sawtooth";
     osc.frequency.setValueAtTime(freqHz, time);
 
@@ -185,8 +184,13 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(1800, time);
     filter.frequency.exponentialRampToValueAtTime(300, time + Math.min(0.2, safeDuration));
 
-    gain.gain.setValueAtTime(velocity * 0.5, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, stopTime);
+    gain.gain.setValueAtTime(peakGain, time);
+
+    if (peakGain === 0) {
+      gain.gain.setValueAtTime(0, stopTime);
+    } else {
+      gain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+    }
 
     osc.connect(filter);
     filter.connect(gain);

@@ -1087,6 +1087,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   setChannelVolume: (channelId, volume, patternId) =>
     set((state) => {
+      console.log(channelId, volume, patternId)
       if (isLocalUserSpectator(state)) return state;
       const targetPatternId = patternId ?? state.transport.activePatternId;
       if (!targetPatternId) return state;
