@@ -8,6 +8,7 @@ import {
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
   resolveChannelPatternVolume,
+  validateProducerName,
 } from "@prismdaw/shared";
 import type {
   Channel,
@@ -455,7 +456,10 @@ export class JamRoomDO extends DurableObject<Env> {
 
     switch (message.type) {
       case "ROOM_JOIN": {
-        const displayName = message.displayName.trim() || attachment?.displayName || "Guest";
+        const validated = validateProducerName(message.displayName);
+        const displayName = validated.valid
+          ? validated.value
+          : attachment?.displayName || "Producer";
         if (attachment) {
           const updatedAttachment: SocketAttachment = { ...attachment, displayName };
           ws.serializeAttachment(updatedAttachment);
@@ -878,8 +882,25 @@ export class JamRoomDO extends DurableObject<Env> {
       }
 
       case "PRESENCE_UPDATE": {
+        const sanitizedPatch = { ...message.patch };
+        if (sanitizedPatch.displayName !== undefined) {
+          const validated = validateProducerName(sanitizedPatch.displayName);
+          if (!validated.valid) {
+            this.sendToSocket(ws, {
+              type: "ERROR",
+              code: "INVALID_DISPLAY_NAME",
+              message: validated.error,
+            });
+            return;
+          }
+          sanitizedPatch.displayName = validated.value;
+          if (attachment) {
+            ws.serializeAttachment({ ...attachment, displayName: validated.value });
+          }
+        }
+
         this.roomState.presence = this.roomState.presence.map((u) =>
-          u.userId === senderId ? { ...u, ...message.patch } : u,
+          u.userId === senderId ? { ...u, ...sanitizedPatch } : u,
         );
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);

@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
+import { PrismLogo } from "@/components/PrismLogo";
 import {
   pauseTransportPlayback,
   setTransportBpm,
@@ -359,14 +359,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 aria-label="Prism Studio home"
                 className="flex shrink-0 items-center rounded-md px-1 py-0.5 transition hover:opacity-90"
               >
-                <Image
-                  src="/prism-logo.svg"
-                  alt="Prism Studio"
-                  width={112}
-                  height={28}
-                  priority
-                  className="h-6 w-auto shrink-0 object-contain sm:h-7"
-                />
+                <PrismLogo size="sm" />
               </Link>
               <span className="max-w-[110px] truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] sm:max-w-none">
                 {roomId}

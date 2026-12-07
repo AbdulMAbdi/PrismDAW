@@ -8,6 +8,7 @@ import {
   startBoothRecording,
   stopBoothRecording,
 } from "@/audio/boothSession";
+import { EditNameIcon, InlineNameEditor } from "@/components/daw/InlineNameEditor";
 import { PresenceBar } from "@/components/daw/PresenceBar";
 import { RoomChat } from "@/components/daw/RoomChat";
 import { getVoiceChatManager } from "@/realtime/voiceChat";
@@ -26,6 +27,7 @@ export function RoomSidebar() {
   const [isMuted, setIsMuted] = useState(false);
   const [pushToTalk, setPushToTalk] = useState(true);
   const [isTalking, setIsTalking] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
 
   const presence = useJamStore((s) => s.presence);
   const localUserId = useJamStore((s) => s.localUserId);
@@ -272,20 +274,55 @@ export function RoomSidebar() {
             <h3 className="text-[11px] font-bold tracking-wider text-[var(--text-muted)] uppercase">
               Participants
             </h3>
-            {presence.map((user) => (
-              <div
-                key={user.userId}
-                className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-2"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: user.color }} />
-                  <span className="font-medium text-[var(--text-primary)]">{user.displayName}</span>
+            {presence.map((user) => {
+              const isLocal = user.userId === localUserId;
+              return (
+                <div
+                  key={user.userId}
+                  className={`flex flex-col gap-2 rounded-lg border bg-[var(--bg-control)] px-2.5 py-2 ${
+                    isLocal
+                      ? "border-[var(--accent-primary)]/40"
+                      : "border-[var(--border-subtle)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: user.color }}
+                      />
+                      {isLocal ? (
+                        <button
+                          type="button"
+                          title="Edit your display name"
+                          onClick={() => setIsEditingName((prev) => !prev)}
+                          className="group flex min-w-0 items-center gap-1.5 text-left font-medium text-[var(--text-primary)] transition hover:text-[var(--accent-primary)]"
+                        >
+                          <span className="truncate">{user.displayName}</span>
+                          <span className="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">
+                            (You)
+                          </span>
+                          <EditNameIcon className="h-3 w-3 shrink-0 text-[var(--text-muted)] transition group-hover:text-[var(--accent-primary)]" />
+                        </button>
+                      ) : (
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {user.displayName}
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                      {ROLE_LABELS[user.role]}
+                    </span>
+                  </div>
+                  {isLocal && isEditingName && (
+                    <InlineNameEditor
+                      initialName={user.displayName}
+                      onDone={() => setIsEditingName(false)}
+                    />
+                  )}
                 </div>
-                <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                  {ROLE_LABELS[user.role]}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* v1.5 Minimal Booth Capture Card */}

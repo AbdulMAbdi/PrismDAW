@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import type { ConnectionStatus, UserRole } from "@prismdaw/shared";
+import { EditNameIcon, InlineNameEditor } from "@/components/daw/InlineNameEditor";
 import { useJamStore } from "@/store/useJamStore";
 
 const STATUS_META: Record<ConnectionStatus, { label: string; dotColor: string }> = {
@@ -25,11 +26,14 @@ export function PresenceBar() {
 
   const connectionStatus = useJamStore((s) => s.connectionStatus);
   const presence = useJamStore((s) => s.presence);
+  const localUserId = useJamStore((s) => s.localUserId);
   const patterns = useJamStore((s) => s.patterns);
   const statusInfo = STATUS_META[connectionStatus];
 
   const [copiedRole, setCopiedRole] = useState<"performer" | "spectator" | null>(null);
+  const [isEditingName, setIsEditingName] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localUser = presence.find((u) => u.userId === localUserId);
 
   useEffect(() => {
     return () => {
@@ -107,18 +111,25 @@ export function PresenceBar() {
       {/* Connected Collaborator Avatars / Names + Role + Active Pattern Badge */}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {presence.map((user) => {
+          const isLocal = user.userId === localUserId;
           const initials = user.displayName.trim().slice(0, 2).toUpperCase() || "??";
           const roleLabel = ROLE_LABELS[user.role];
           const activePattern = user.activePatternId ? patterns[user.activePatternId] : undefined;
-          const tooltip = activePattern
-            ? `${user.displayName} (${roleLabel}) — Editing ${activePattern.name}`
-            : `${user.displayName} (${roleLabel})`;
+          const tooltip = isLocal
+            ? `${user.displayName} (You · ${roleLabel}) — Click to rename`
+            : activePattern
+              ? `${user.displayName} (${roleLabel}) — Editing ${activePattern.name}`
+              : `${user.displayName} (${roleLabel})`;
 
           return (
             <div
               key={user.userId}
               title={tooltip}
-              className="flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-control)] py-0.5 pr-2 pl-1 text-[11px] text-[var(--text-primary)]"
+              className={`flex min-w-0 items-center gap-1.5 rounded-full border py-0.5 pr-2 pl-1 text-[11px] text-[var(--text-primary)] ${
+                isLocal
+                  ? "border-[var(--accent-primary)]/45 bg-[var(--bg-control)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-control)]"
+              }`}
             >
               <span
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-slate-950"
@@ -126,7 +137,18 @@ export function PresenceBar() {
               >
                 {initials}
               </span>
-              <span className="max-w-[84px] truncate font-medium">{user.displayName}</span>
+              {isLocal ? (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingName((prev) => !prev)}
+                  className="group inline-flex min-w-0 items-center gap-1 font-medium text-[var(--text-primary)] transition hover:text-[var(--accent-primary)]"
+                >
+                  <span className="max-w-[84px] truncate">{user.displayName}</span>
+                  <EditNameIcon className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)] transition group-hover:text-[var(--accent-primary)]" />
+                </button>
+              ) : (
+                <span className="max-w-[84px] truncate font-medium">{user.displayName}</span>
+              )}
               <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1 py-0 text-[9px] font-semibold text-[var(--text-muted)]">
                 {roleLabel}
               </span>
@@ -150,6 +172,15 @@ export function PresenceBar() {
           );
         })}
       </div>
+
+      {isEditingName && localUser && (
+        <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)] p-2">
+          <InlineNameEditor
+            initialName={localUser.displayName}
+            onDone={() => setIsEditingName(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }

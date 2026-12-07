@@ -34,10 +34,11 @@ import type {
   SongClip,
   Step,
   TransportState,
+  ValidateProducerNameResult,
 } from "@prismdaw/shared";
 import { clearBoothBuffers, deleteBoothBuffer } from "@/audio/boothCapture";
 import { getJamRoomSocket, type ConnectOptions } from "@/realtime/jamRoomSocket";
-import { getOrCreateSessionIdentity } from "@/realtime/sessionIdentity";
+import { getOrCreateSessionIdentity, saveProducerName } from "@/realtime/sessionIdentity";
 
 const SHADER_EMIT_THROTTLE_MS = 75;
 const VOLUME_EMIT_THROTTLE_MS = 75;
@@ -293,6 +294,7 @@ export interface JamStoreState {
   lastNoteDurationSteps: number;
   setConnectionStatus: (status: ConnectionStatus) => void;
   setLocalUserId: (userId: string) => void;
+  updateLocalDisplayName: (rawName: string) => ValidateProducerNameResult;
   connectRoom: (roomId: string, options?: ConnectOptions) => void;
   disconnectRoom: () => void;
   togglePlay: () => void;
@@ -373,6 +375,32 @@ export const useJamStore = create<JamStoreState>((set) => ({
 
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
   setLocalUserId: (localUserId) => set({ localUserId }),
+
+  updateLocalDisplayName: (rawName) => {
+    const result = saveProducerName(rawName);
+    if (!result.valid) {
+      return result;
+    }
+
+    set((state) => {
+      const hasLocalPresence = state.presence.some((u) => u.userId === state.localUserId);
+      if (!hasLocalPresence) {
+        return state;
+      }
+      return {
+        presence: state.presence.map((u) =>
+          u.userId === state.localUserId ? { ...u, displayName: result.value } : u,
+        ),
+      };
+    });
+
+    emitClientMessage({
+      type: "PRESENCE_UPDATE",
+      patch: { displayName: result.value },
+    });
+
+    return result;
+  },
 
   connectRoom: (roomId, options) => {
     const socket = getJamRoomSocket();

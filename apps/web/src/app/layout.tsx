@@ -1,16 +1,16 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { Audiowide, JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
-const audiowide = Audiowide({
+const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  weight: "400",
+  weight: ["500", "600", "700", "800"],
   variable: "--font-display",
   display: "swap",
 });
 
-const spaceGrotesk = Space_Grotesk({
+const inter = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
   variable: "--font-sans",
@@ -25,9 +25,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Prism — Collaborative Browser Music Studio",
+  title: "Prism — Live Browser Music Studio",
   description:
-    "Zero-install collaborative browser music studio with procedural synths, multi-bar Channel Rack & Piano Roll, audio-reactive WebGL2 shaders, Push-to-Talk voice, and lossless .wav export.",
+    "Make music together right in the browser with procedural synths, drums, vocal booth, real-time multiplayer sessions, and lossless .wav export.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -36,7 +36,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       lang="en"
       data-theme="obsidian"
       suppressHydrationWarning
-      className={`${audiowide.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}
+      className={`${plusJakartaSans.variable} ${inter.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--text-primary)] antialiased">
         {children}

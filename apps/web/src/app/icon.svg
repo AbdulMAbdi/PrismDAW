@@ -1,25 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Prism icon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" fill="none" role="img" aria-label="Prism icon">
   <defs>
-    <linearGradient id="g-p" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#5CE8FF"/>
-      <stop offset="50%" stop-color="#209CF5"/>
-      <stop offset="100%" stop-color="#1A42C8"/>
+    <linearGradient id="prism-stroke" x1="5.5" y1="3.5" x2="30.5" y2="31.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" />
+      <stop offset="52%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#F59E0B" />
     </linearGradient>
-    <linearGradient id="g-beam" x1="0%" y1="50%" x2="100%" y2="50%">
-      <stop offset="0%" stop-color="#7CF0FF"/>
-      <stop offset="55%" stop-color="#9B6BFF"/>
-      <stop offset="100%" stop-color="#FFAE38"/>
+    <linearGradient id="prism-fill" x1="18" y1="3.5" x2="18" y2="31.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#8B5CF6" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.2" />
     </linearGradient>
   </defs>
-  <path fill="url(#g-p)" fill-rule="evenodd" d="M36 12h36c24 0 38 13 38 32 0 19-14 32-38 32H54v40H30L36 12zm22 18l-4 28h16c12 0 20-6 20-14s-8-14-20-14H58z"/>
-  <polygon fill="#DDF9FF" fill-opacity="0.35" points="36,12 66,44 30,116"/>
-  <polygon fill="#091B66" fill-opacity="0.28" points="36,12 90,44 66,44"/>
-  <polygon fill="url(#g-beam)" fill-opacity="0.85" points="54,44 88,36 88,52"/>
-  <g fill="url(#g-beam)">
-    <rect x="57" y="38" width="3" height="12" rx="1.5"/>
-    <rect x="63" y="33" width="3.5" height="22" rx="1.75"/>
-    <rect x="69.5" y="29" width="4" height="30" rx="2"/>
-    <rect x="76.5" y="34" width="3.5" height="20" rx="1.75"/>
-    <rect x="82.5" y="39" width="3" height="10" rx="1.5"/>
-  </g>
+  <path d="M1.5 23L11 19.5" stroke="#94A3B8" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M23.5 16.5L34.5 11" stroke="#06B6D4" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M25 19.5L34.5 19.5" stroke="#8B5CF6" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M26 22.5L34.5 27.5" stroke="#F59E0B" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M18 3.5L30.5 31.5H5.5L18 3.5Z" fill="url(#prism-fill)" stroke="url(#prism-stroke)" stroke-width="2.4" stroke-linejoin="round" />
 </svg>

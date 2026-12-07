@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PrismLogo } from "@/components/PrismLogo";
 
 export interface RoomLobbyProps {
   roomId: string;
@@ -134,13 +135,17 @@ export function RoomLobby({ roomId, role, defaultDisplayName, onJoin }: RoomLobb
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 py-12 text-[var(--text-primary)]">
       <div className="daw-panel w-full max-w-md space-y-6 rounded-2xl p-6">
-        <div className="space-y-2 text-center">
+        <div className="space-y-3 text-center">
+          <div className="flex justify-center">
+            <PrismLogo size="md" />
+          </div>
+
           <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-control)] px-3 py-1 font-mono text-xs text-[var(--accent-primary)]">
             <span>Joining Studio:</span>
             <span className="font-bold text-[var(--text-primary)]">{roomId}</span>
           </div>
 
-          <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
+          <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--text-primary)]">
             Welcome to Prism Studio
           </h1>
 

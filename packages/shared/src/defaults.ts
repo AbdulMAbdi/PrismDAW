@@ -12,6 +12,47 @@ import type { ShaderUniforms } from "./types/shader";
 
 export const DEFAULT_SONG_TITLE = "Untitled Session";
 export const DEFAULT_CHANNEL_VOLUME = 0.75;
+export const PRODUCER_NAME_MIN_LENGTH = 2;
+export const PRODUCER_NAME_MAX_LENGTH = 24;
+const PRODUCER_NAME_PATTERN = /^[a-zA-Z0-9 _-]+$/;
+
+export type ValidateProducerNameResult =
+    | { valid: true; value: string }
+    | { valid: false; error: string };
+
+/**
+ * Sanitizes and validates a producer handle:
+ * - Trims leading/trailing whitespace and collapses consecutive spaces to one
+ * - Requires 2..24 characters
+ * - Allows only letters, numbers, spaces, hyphens, and underscores
+ */
+export function validateProducerName(raw: unknown): ValidateProducerNameResult {
+    if (typeof raw !== "string") {
+        return { valid: false, error: "Handle must be between 2 and 24 characters." };
+    }
+
+    const collapsed = raw.trim().replace(/\s+/g, " ");
+    if (collapsed.length < PRODUCER_NAME_MIN_LENGTH) {
+        return {
+            valid: false,
+            error: `Handle must be at least ${PRODUCER_NAME_MIN_LENGTH} characters.`,
+        };
+    }
+    if (collapsed.length > PRODUCER_NAME_MAX_LENGTH) {
+        return {
+            valid: false,
+            error: `Handle must be ${PRODUCER_NAME_MAX_LENGTH} characters or fewer.`,
+        };
+    }
+    if (!PRODUCER_NAME_PATTERN.test(collapsed)) {
+        return {
+            valid: false,
+            error: "Use only letters, numbers, spaces, hyphens, or underscores.",
+        };
+    }
+
+    return { valid: true, value: collapsed };
+}
 export const PIANO_ROLL_MIN_MIDI = 36; // C2
 export const PIANO_ROLL_MAX_MIDI = 96; // C7
 export const PIANO_ROLL_DEFAULT_CENTER_MIDI = 54; // F#3 (centers C3–C4)

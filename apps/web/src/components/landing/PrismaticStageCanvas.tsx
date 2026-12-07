@@ -12,6 +12,7 @@ export interface SpectrumPulseState {
 
 export interface PrismaticStageCanvasProps {
   pulseRef: React.RefObject<SpectrumPulseState>;
+  analyserRef?: React.RefObject<AnalyserNode | null>;
 }
 
 interface PaletteColors {
@@ -101,7 +102,10 @@ function rgba(rgb: [number, number, number], alpha: number): string {
   return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`;
 }
 
-export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
+export function PrismaticStageCanvas({
+  pulseRef,
+  analyserRef,
+}: PrismaticStageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -117,6 +121,8 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
 
     const pointerTarget = { x: 0, y: 0 };
     const pointerSmooth = { x: 0, y: 0 };
+    const liveBands: SpectrumPulseState = { low: 0, mid: 0, high: 0 };
+    let freqBins: Uint8Array<ArrayBuffer> | null = null;
 
     const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
     let prefersReducedMotion = reducedMotionQuery.matches;
@@ -137,13 +143,16 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
       ctx.clearRect(0, 0, width, height);
 
       const pulse = pulseRef.current ?? { low: 0, mid: 0, high: 0 };
-      const totalEnergy = Math.min(1.5, pulse.low + pulse.mid + pulse.high);
+      const lowEnergy = Math.min(1.2, Math.max(pulse.low, liveBands.low));
+      const midEnergy = Math.min(1.2, Math.max(pulse.mid, liveBands.mid));
+      const highEnergy = Math.min(1.2, Math.max(pulse.high, liveBands.high));
+      const totalEnergy = Math.min(1.5, lowEnergy + midEnergy + highEnergy);
 
-      // Prism anchor sits slightly left of center on desktop, centered above dock on mobile
+      // Position prism convergence higher/offset so refracted beams frame the hero cleanly
       const isNarrow = width < 768;
-      const prismX = isNarrow ? width * 0.5 : width * 0.43;
-      const prismY = isNarrow ? height * 0.36 : height * 0.46;
-      const prismRadius = Math.max(54, Math.min(108, Math.min(width, height) * 0.13));
+      const prismX = isNarrow ? width * 0.5 : width * 0.34;
+      const prismY = isNarrow ? height * 0.24 : height * 0.31;
+      const prismRadius = Math.max(54, Math.min(104, Math.min(width, height) * 0.125));
 
       // Subtle pointer-driven refraction tilt
       const tiltY = pointerSmooth.y * 0.14;
@@ -213,7 +222,7 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
         {
           rgb: palette.cyan,
           angleRad: -0.2 + tiltY * 0.45 - spreadShift,
-          energy: pulse.low,
+          energy: lowEnergy,
           freq: 0.011,
           speed: 2.1,
           phase: 0,
@@ -221,7 +230,7 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
         {
           rgb: palette.violet,
           angleRad: 0.01 + tiltY * 0.65,
-          energy: pulse.mid,
+          energy: midEnergy,
           freq: 0.018,
           speed: 3.0,
           phase: 1.7,
@@ -229,7 +238,7 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
         {
           rgb: palette.amber,
           angleRad: 0.22 + tiltY * 0.85 + spreadShift,
-          energy: pulse.high,
+          energy: highEnergy,
           freq: 0.028,
           speed: 4.4,
           phase: 3.1,
@@ -411,6 +420,43 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
         pulseRef.current.high = pulseRef.current.high > 0.002 ? pulseRef.current.high * decay : 0;
       }
 
+      // Sample live SynthEngine AnalyserNode when audio is playing, easing smoothly to 0 when idle
+      const analyser = analyserRef?.current ?? null;
+      const smoothFall = Math.exp(-dt * 6.0);
+      if (analyser && analyser.frequencyBinCount > 0) {
+        if (!freqBins || freqBins.length !== analyser.frequencyBinCount) {
+          freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        }
+        analyser.getByteFrequencyData(freqBins);
+
+        const binCount = freqBins.length;
+        const lowEnd = Math.min(binCount, 12);
+        const midEnd = Math.min(binCount, 68);
+        const highEnd = Math.min(binCount, 220);
+
+        let lowSum = 0;
+        for (let i = 1; i < lowEnd; i++) lowSum += freqBins[i] ?? 0;
+        let midSum = 0;
+        for (let i = lowEnd; i < midEnd; i++) midSum += freqBins[i] ?? 0;
+        let highSum = 0;
+        for (let i = midEnd; i < highEnd; i++) highSum += freqBins[i] ?? 0;
+
+        const targetLow = lowEnd > 1 ? Math.min(1, (lowSum / ((lowEnd - 1) * 255)) * 1.35) : 0;
+        const targetMid = midEnd > lowEnd ? Math.min(1, (midSum / ((midEnd - lowEnd) * 255)) * 1.45) : 0;
+        const targetHigh = highEnd > midEnd ? Math.min(1, (highSum / ((highEnd - midEnd) * 255)) * 1.6) : 0;
+
+        liveBands.low =
+          targetLow > liveBands.low ? liveBands.low + (targetLow - liveBands.low) * 0.45 : liveBands.low * smoothFall;
+        liveBands.mid =
+          targetMid > liveBands.mid ? liveBands.mid + (targetMid - liveBands.mid) * 0.45 : liveBands.mid * smoothFall;
+        liveBands.high =
+          targetHigh > liveBands.high ? liveBands.high + (targetHigh - liveBands.high) * 0.45 : liveBands.high * smoothFall;
+      } else {
+        liveBands.low = liveBands.low > 0.002 ? liveBands.low * smoothFall : 0;
+        liveBands.mid = liveBands.mid > 0.002 ? liveBands.mid * smoothFall : 0;
+        liveBands.high = liveBands.high > 0.002 ? liveBands.high * smoothFall : 0;
+      }
+
       drawFrame((nowMs - startMs) / 1000);
 
       if (!prefersReducedMotion) {
@@ -479,7 +525,7 @@ export function PrismaticStageCanvas({ pulseRef }: PrismaticStageCanvasProps) {
       window.removeEventListener("resize", handleResize);
       reducedMotionQuery.removeEventListener("change", handleReducedMotionChange);
     };
-  }, [pulseRef]);
+  }, [pulseRef, analyserRef]);
 
   return (
     <canvas
