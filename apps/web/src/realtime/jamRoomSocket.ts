@@ -17,6 +17,8 @@ const DEFAULT_REALTIME_BASE_URL = "ws://127.0.0.1:8788";
 const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_OUTBOUND_QUEUE_SIZE = 100;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 10_000;
 
 export function buildRoomWebSocketUrl(roomId: string, options?: ConnectOptions): string {
   const configured = process.env.NEXT_PUBLIC_REALTIME_URL?.trim();
@@ -47,8 +49,12 @@ export class JamRoomSocket {
   private status: ConnectionStatus = "disconnected";
   private outboundQueue: ClientMessage[] = [];
   private shouldReconnect = false;
+  private hasConnectedOnce = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  private lifecycleAttached = false;
   private readonly messageHandlers = new Set<ServerMessageHandler>();
   private readonly statusHandlers = new Set<ConnectionStatusHandler>();
 
@@ -77,17 +83,23 @@ export class JamRoomSocket {
     }
 
     this.clearReconnectTimer();
+    this.clearHeartbeatTimers();
     this.roomId = roomId;
     this.connectOptions = options;
     this.shouldReconnect = true;
+    this.hasConnectedOnce = false;
     this.reconnectAttempt = 0;
 
+    this.attachLifecycleListeners();
     this.openSocket();
   }
 
   disconnect(): void {
     this.shouldReconnect = false;
+    this.hasConnectedOnce = false;
     this.clearReconnectTimer();
+    this.clearHeartbeatTimers();
+    this.detachLifecycleListeners();
 
     if (this.socket) {
       this.socket.onopen = null;
@@ -134,6 +146,7 @@ export class JamRoomSocket {
   protected openSocket(): void {
     if (!this.roomId) return;
 
+    this.clearHeartbeatTimers();
     this.setStatus(this.reconnectAttempt > 0 ? "reconnecting" : "connecting");
     const wsUrl = buildRoomWebSocketUrl(this.roomId, this.connectOptions);
     const ws = new WebSocket(wsUrl);
@@ -141,9 +154,12 @@ export class JamRoomSocket {
 
     ws.onopen = () => {
       if (this.socket !== ws) return;
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
       this.reconnectAttempt = 0;
       this.clearReconnectTimer();
       this.setStatus("connected");
+      this.startHeartbeat(ws);
 
       // Flush queued messages (including initial ROOM_JOIN if queued)
       const hasQueuedJoin = this.outboundQueue.some((msg) => msg.type === "ROOM_JOIN");
@@ -157,11 +173,16 @@ export class JamRoomSocket {
         );
       }
 
-      this.flushOutboundQueue();
+      const flushedCount = this.flushOutboundQueue();
+      if (isReconnect && flushedCount > 0) {
+        ws.send(JSON.stringify({ type: "SYNC_REQUEST" } satisfies ClientMessage));
+      }
     };
 
     ws.onmessage = (event: MessageEvent) => {
+      this.clearPongTimer();
       if (typeof event.data === "string") {
+        if (event.data === "pong") return;
         this.handleRawMessage(event.data);
       }
     };
@@ -172,6 +193,7 @@ export class JamRoomSocket {
 
     ws.onclose = () => {
       if (this.socket !== ws) return;
+      this.clearHeartbeatTimers();
       this.socket = null;
 
       if (!this.shouldReconnect || !this.roomId) {
@@ -183,9 +205,9 @@ export class JamRoomSocket {
     };
   }
 
-  protected flushOutboundQueue(): void {
+  protected flushOutboundQueue(): number {
     if (this.socket?.readyState !== WebSocket.OPEN || this.outboundQueue.length === 0) {
-      return;
+      return 0;
     }
 
     const pending = this.outboundQueue;
@@ -193,6 +215,7 @@ export class JamRoomSocket {
     for (const msg of pending) {
       this.socket.send(JSON.stringify(msg));
     }
+    return pending.length;
   }
 
   protected scheduleReconnect(): void {
@@ -216,6 +239,92 @@ export class JamRoomSocket {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private startHeartbeat(ws: WebSocket): void {
+    this.clearHeartbeatTimers();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.socket !== ws || ws.readyState !== WebSocket.OPEN) {
+        this.clearHeartbeatTimers();
+        return;
+      }
+      this.sendPing(ws);
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private sendPing(ws: WebSocket): void {
+    if (this.socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send("ping");
+    } catch {
+      return;
+    }
+
+    if (this.pongTimer === null) {
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.socket === ws) {
+          try {
+            ws.close(4000, "Heartbeat timeout");
+          } catch {
+            // Ignore close errors on dead socket
+          }
+        }
+      }, PONG_TIMEOUT_MS);
+    }
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private clearHeartbeatTimers(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.clearPongTimer();
+  }
+
+  private readonly handleTabWake = (): void => {
+    if (!this.shouldReconnect || !this.roomId) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+
+    if (this.status === "reconnecting") {
+      this.clearReconnectTimer();
+      this.reconnectAttempt = 0;
+      this.openSocket();
+      return;
+    }
+
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.sendPing(this.socket);
+    }
+  };
+
+  private attachLifecycleListeners(): void {
+    if (this.lifecycleAttached) return;
+    this.lifecycleAttached = true;
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", this.handleTabWake);
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("online", this.handleTabWake);
+    }
+  }
+
+  private detachLifecycleListeners(): void {
+    if (!this.lifecycleAttached) return;
+    this.lifecycleAttached = false;
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", this.handleTabWake);
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("online", this.handleTabWake);
     }
   }
 

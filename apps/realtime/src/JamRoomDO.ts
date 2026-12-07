@@ -167,6 +167,16 @@ export class JamRoomDO extends DurableObject<Env> {
   private isHydrated = false;
   private iceCounters = new Map<string, { windowStart: number; count: number }>();
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (
+      typeof this.ctx.setWebSocketAutoResponse === "function" &&
+      typeof WebSocketRequestResponsePair !== "undefined"
+    ) {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    }
+  }
+
   protected async ensureHydrated(roomId: string): Promise<void> {
     if (this.isHydrated) return;
 
@@ -407,8 +417,17 @@ export class JamRoomDO extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    await this.ensureHydrated(this.roomState.roomId);
     const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
+    if (raw === "ping") {
+      try {
+        ws.send("pong");
+      } catch {
+        // Ignore stale/closing socket
+      }
+      return;
+    }
+
+    await this.ensureHydrated(this.roomState.roomId);
 
     let parsed: ClientMessage;
     try {
@@ -499,6 +518,105 @@ export class JamRoomDO extends DurableObject<Env> {
 
       case "SYNC_REQUEST": {
         this.sendSnapshot(ws);
+        break;
+      }
+
+      case "ROOM_STATE_REPLACE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+
+        const defaults = createInitialRoomState(this.roomState.roomId);
+        const incoming = message.snapshot;
+        if (!incoming || typeof incoming !== "object") return;
+
+        const rawChannels =
+          incoming.channels && Object.keys(incoming.channels).length > 0
+            ? incoming.channels
+            : defaults.channels;
+
+        const normalizedChannels: Record<string, Channel> = {};
+        Object.entries(rawChannels)
+          .slice(0, MAX_CHANNELS)
+          .forEach(([id, ch], idx) => {
+            normalizedChannels[id] = normalizeChannel({ ...ch, id }, idx);
+          });
+
+        const rawPatterns =
+          incoming.patterns && Object.keys(incoming.patterns).length > 0
+            ? incoming.patterns
+            : defaults.patterns;
+
+        const normalizedPatterns: Record<string, Pattern> = {};
+        for (const [id, pat] of Object.entries(rawPatterns)) {
+          normalizedPatterns[id] = normalizePatternChannels(
+            { ...pat, id },
+            normalizedChannels,
+          );
+        }
+
+        const fallbackPatternId =
+          Object.keys(normalizedPatterns)[0] ?? defaults.transport.activePatternId;
+        const activePatternId =
+          incoming.transport?.activePatternId &&
+          normalizedPatterns[incoming.transport.activePatternId]
+            ? incoming.transport.activePatternId
+            : fallbackPatternId;
+
+        const rawBpm = incoming.transport?.bpm;
+        const safeBpm =
+          typeof rawBpm === "number" && Number.isFinite(rawBpm)
+            ? Math.max(40, Math.min(240, Math.round(rawBpm)))
+            : defaults.transport.bpm;
+
+        this.roomState = {
+          ...this.roomState,
+          songTitle: getSongDisplayTitle(incoming.songTitle ?? this.roomState.songTitle),
+          channels: normalizedChannels,
+          patterns: normalizedPatterns,
+          songClips: Array.isArray(incoming.songClips) ? incoming.songClips : [],
+          transport: {
+            ...defaults.transport,
+            ...(incoming.transport ?? {}),
+            bpm: safeBpm,
+            isPlaying: false,
+            currentStep: 0,
+            songBar: 0,
+            activePatternId,
+          },
+          shaderUniforms: {
+            ...defaults.shaderUniforms,
+            ...(incoming.shaderUniforms ?? {}),
+          },
+          seq: this.roomState.seq + 1,
+        };
+
+        await this.ctx.storage.put("roomState", this.roomState);
+
+        const snapshot: RoomSnapshot = {
+          roomId: this.roomState.roomId,
+          songTitle: getSongDisplayTitle(this.roomState.songTitle),
+          hostUserId: this.roomState.hostUserId,
+          channels: this.roomState.channels,
+          patterns: this.roomState.patterns,
+          songClips: this.roomState.songClips,
+          transport: this.roomState.transport,
+          shaderUniforms: this.roomState.shaderUniforms,
+          presence: this.getPresenceList(),
+          chatMessages: this.roomState.chatMessages,
+        };
+
+        this.broadcast({
+          type: "ROOM_SNAPSHOT",
+          seq: this.roomState.seq,
+          senderId,
+          snapshot,
+        });
         break;
       }
 

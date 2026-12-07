@@ -15,7 +15,6 @@ import { secondsPerSixteenth } from "@/audio/scheduler";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
 import { StudioHelpModal } from "@/components/daw/StudioHelpModal";
 import { ThemeSelect } from "@/components/daw/ThemeSelect";
-import { normalizeChannelsOrder } from "@/lib/channelOrder";
 import { useJamStore } from "@/store/useJamStore";
 import { normalizeRoomSnapshot } from "@prismdaw/shared";
 import type {
@@ -224,29 +223,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
       }
 
       const snap = normalizeRoomSnapshot(data.project.snapshot);
-      const normalizedChannels = normalizeChannelsOrder(snap.channels);
-      const firstPatternKey = Object.keys(snap.patterns)[0] ?? null;
-      const nextActivePatternId =
-        snap.transport.activePatternId && snap.patterns[snap.transport.activePatternId]
-          ? snap.transport.activePatternId
-          : firstPatternKey;
-
-      useJamStore.setState((state) => ({
-        channels: normalizedChannels,
-        patterns: snap.patterns,
-        songClips: snap.songClips,
-        transport: {
-          ...state.transport,
-          ...snap.transport,
-          isPlaying: false,
-          currentStep: 0,
-          songBar: 0,
-          activePatternId: nextActivePatternId,
-        },
-        shaderUniforms: snap.shaderUniforms,
-        chatMessages: snap.chatMessages ?? state.chatMessages,
-        lastAppliedSeq: state.lastAppliedSeq + 1,
-      }));
+      useJamStore.getState().loadProjectSnapshot(snap);
 
       setStatusMessage(`Loaded "${data.project.name}".`);
       setIsProjectModalOpen(false);

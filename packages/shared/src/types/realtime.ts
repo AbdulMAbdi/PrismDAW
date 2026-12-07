@@ -53,6 +53,13 @@ export type ClientMessage =
   | { type: "ROOM_JOIN"; roomId: string; displayName: string }
   | { type: "SYNC_REQUEST"; lastSeq?: number }
   | {
+    type: "ROOM_STATE_REPLACE";
+    snapshot: Pick<
+      RoomSnapshot,
+      "songTitle" | "channels" | "patterns" | "songClips" | "transport" | "shaderUniforms"
+    >;
+  }
+  | {
     type: "PATTERN_STEP_TOGGLE";
     patternId: string;
     channelId: string;

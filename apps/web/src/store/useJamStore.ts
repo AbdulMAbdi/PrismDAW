@@ -28,6 +28,7 @@ import type {
   PianoNote,
   PlaybackMode,
   PresenceUser,
+  RoomSnapshot,
   ServerMessage,
   ShaderPresetId,
   ShaderUniforms,
@@ -38,6 +39,7 @@ import type {
 } from "@prismdaw/shared";
 import { clearBoothBuffers, deleteBoothBuffer } from "@/audio/boothCapture";
 import { getJamRoomSocket, type ConnectOptions } from "@/realtime/jamRoomSocket";
+import { hasMusicalContent, type RoomDraftPayload } from "@/realtime/roomDraftStorage";
 import { getOrCreateSessionIdentity, saveProducerName } from "@/realtime/sessionIdentity";
 
 const SHADER_EMIT_THROTTLE_MS = 75;
@@ -63,7 +65,8 @@ const pendingVolumeByKey = new Map<string, { patternId: string; channelId: strin
 
 function emitClientMessage(message: ClientMessage): void {
   const socket = getJamRoomSocket();
-  if (socket.getStatus() === "connected") {
+  const status = socket.getStatus();
+  if (status === "connected" || status === "connecting" || status === "reconnecting") {
     socket.send(message);
   }
 }
@@ -288,13 +291,17 @@ export interface JamStoreState {
   chatMessages: ChatMessage[];
   connectionStatus: ConnectionStatus;
   hostUserId: string | null;
+  activeRoomId: string | null;
   localUserId: string;
   lastAppliedSeq: number;
   selectedPianoChannelId: string;
   lastNoteDurationSteps: number;
   setConnectionStatus: (status: ConnectionStatus) => void;
+  setActiveRoomId: (roomId: string | null) => void;
   setLocalUserId: (userId: string) => void;
   updateLocalDisplayName: (rawName: string) => ValidateProducerNameResult;
+  hydrateFromLocalDraft: (roomId: string, draft: RoomDraftPayload) => void;
+  loadProjectSnapshot: (snapshot: RoomSnapshot) => void;
   connectRoom: (roomId: string, options?: ConnectOptions) => void;
   disconnectRoom: () => void;
   togglePlay: () => void;
@@ -368,13 +375,100 @@ export const useJamStore = create<JamStoreState>((set) => ({
   chatMessages: [],
   connectionStatus: "disconnected",
   hostUserId: initialSnapshot.hostUserId ?? null,
+  activeRoomId: null,
   localUserId: "",
   lastAppliedSeq: 0,
   selectedPianoChannelId: "piano",
   lastNoteDurationSteps: 2,
 
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
+  setActiveRoomId: (activeRoomId) => set({ activeRoomId }),
   setLocalUserId: (localUserId) => set({ localUserId }),
+
+  hydrateFromLocalDraft: (roomId, draft) =>
+    set((state) => {
+      const fallbackPatternId = Object.keys(draft.patterns)[0] ?? null;
+      const validPianoChannel = draft.channels[state.selectedPianoChannelId]
+        ? state.selectedPianoChannelId
+        : findFallbackPianoChannelId(draft.channels);
+
+      return {
+        activeRoomId: roomId,
+        songTitle: getSongDisplayTitle(draft.songTitle),
+        channels: draft.channels,
+        patterns: draft.patterns,
+        songClips: draft.songClips,
+        transport: {
+          ...state.transport,
+          ...draft.transport,
+          isPlaying: false,
+          currentStep: 0,
+          songBar: 0,
+          activePatternId:
+            draft.transport.activePatternId && draft.patterns[draft.transport.activePatternId]
+              ? draft.transport.activePatternId
+              : fallbackPatternId,
+        },
+        shaderUniforms: draft.shaderUniforms,
+        selectedPianoChannelId: validPianoChannel,
+      };
+    }),
+
+  loadProjectSnapshot: (rawSnapshot) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+
+      const snap = normalizeRoomSnapshot(rawSnapshot);
+      const sortedChannelEntries = Object.entries(snap.channels).sort(
+        ([, a], [, b]) => (a.order ?? 0) - (b.order ?? 0),
+      );
+      const normalizedChannels: Record<string, Channel> = {};
+      sortedChannelEntries.forEach(([id, ch], idx) => {
+        normalizedChannels[id] = { ...ch, order: idx };
+      });
+
+      const firstPatternKey = Object.keys(snap.patterns)[0] ?? null;
+      const nextActivePatternId =
+        snap.transport.activePatternId && snap.patterns[snap.transport.activePatternId]
+          ? snap.transport.activePatternId
+          : firstPatternKey;
+      const nextSongTitle = getSongDisplayTitle(snap.songTitle ?? DEFAULT_SONG_TITLE);
+      const nextTransport: TransportState = {
+        ...state.transport,
+        ...snap.transport,
+        isPlaying: false,
+        currentStep: 0,
+        songBar: 0,
+        activePatternId: nextActivePatternId,
+      };
+      const validPianoChannel = normalizedChannels[state.selectedPianoChannelId]
+        ? state.selectedPianoChannelId
+        : findFallbackPianoChannelId(normalizedChannels);
+
+      emitClientMessage({
+        type: "ROOM_STATE_REPLACE",
+        snapshot: {
+          songTitle: nextSongTitle,
+          channels: normalizedChannels,
+          patterns: snap.patterns,
+          songClips: snap.songClips,
+          transport: nextTransport,
+          shaderUniforms: snap.shaderUniforms,
+        },
+      });
+
+      return {
+        songTitle: nextSongTitle,
+        channels: normalizedChannels,
+        patterns: snap.patterns,
+        songClips: snap.songClips,
+        transport: nextTransport,
+        shaderUniforms: snap.shaderUniforms,
+        chatMessages: snap.chatMessages ?? state.chatMessages,
+        selectedPianoChannelId: validPianoChannel,
+        lastAppliedSeq: state.lastAppliedSeq + 1,
+      };
+    }),
 
   updateLocalDisplayName: (rawName) => {
     const result = saveProducerName(rawName);
@@ -408,7 +502,12 @@ export const useJamStore = create<JamStoreState>((set) => ({
     const userId = options?.userId ?? identity.userId;
     const displayName = options?.displayName ?? identity.displayName;
 
-    set({ connectionStatus: "connecting", localUserId: userId, lastAppliedSeq: 0 });
+    set({
+      connectionStatus: "connecting",
+      activeRoomId: roomId,
+      localUserId: userId,
+      lastAppliedSeq: 0,
+    });
     socket.connect(roomId, {
       userId,
       displayName,
@@ -1225,6 +1324,45 @@ export const useJamStore = create<JamStoreState>((set) => ({
       switch (message.type) {
         case "ROOM_SNAPSHOT": {
           const snapshot = normalizeRoomSnapshot(message.snapshot);
+          const resolvedLocalUserId = message.localUserId ?? state.localUserId;
+          const isSpectatorInRoom =
+            snapshot.presence.find((u) => u.userId === resolvedLocalUserId)?.role === "SPECTATOR";
+
+          const shouldPreserveLocalDraft =
+            state.activeRoomId !== null &&
+            snapshot.roomId === state.activeRoomId &&
+            !isSpectatorInRoom &&
+            !hasMusicalContent(snapshot) &&
+            hasMusicalContent(state);
+
+          if (shouldPreserveLocalDraft) {
+            emitClientMessage({
+              type: "ROOM_STATE_REPLACE",
+              snapshot: {
+                songTitle: state.songTitle,
+                channels: state.channels,
+                patterns: state.patterns,
+                songClips: state.songClips,
+                transport: {
+                  ...state.transport,
+                  isPlaying: false,
+                  currentStep: 0,
+                  songBar: 0,
+                },
+                shaderUniforms: state.shaderUniforms,
+              },
+            });
+
+            return {
+              activeRoomId: snapshot.roomId,
+              presence: snapshot.presence,
+              chatMessages: snapshot.chatMessages,
+              hostUserId: snapshot.hostUserId ?? state.hostUserId,
+              localUserId: resolvedLocalUserId,
+              lastAppliedSeq: message.seq,
+            };
+          }
+
           const nextChannels =
             Object.keys(snapshot.channels).length > 0 ? snapshot.channels : state.channels;
           const nextPatterns =
@@ -1235,6 +1373,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
             : findFallbackPianoChannelId(nextChannels);
 
           return {
+            activeRoomId: snapshot.roomId,
             songTitle: getSongDisplayTitle(snapshot.songTitle ?? DEFAULT_SONG_TITLE),
             channels: nextChannels,
             patterns: nextPatterns,
@@ -1250,7 +1389,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
             presence: snapshot.presence,
             chatMessages: snapshot.chatMessages,
             hostUserId: snapshot.hostUserId ?? state.hostUserId,
-            localUserId: message.localUserId ?? state.localUserId,
+            localUserId: resolvedLocalUserId,
             selectedPianoChannelId: validPianoChannel,
             lastAppliedSeq: message.seq,
           };

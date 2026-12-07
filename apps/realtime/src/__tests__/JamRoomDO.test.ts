@@ -257,5 +257,98 @@ describe("JamRoomDO realtime synchronization (Day 6)", () => {
         if (noteFrame.type === "NOTE_UPSERT") {
             expect(noteFrame.note.midi).toBe(96);
         }
+
+        // Verify raw "ping" keepalive replies with "pong" without touching room state
+        clientA.sent.length = 0;
+        await roomDO.webSocketMessage(clientA.serverSocket, "ping");
+        expect(clientA.sent).toEqual(["pong"]);
+
+        // Verify ROOM_STATE_REPLACE updates authoritative room state and broadcasts ROOM_SNAPSHOT
+        const clientC = await attachClient({
+            roomId: "room-voice-relay",
+            userId: "user-spectator",
+            displayName: "Viewer",
+            role: "spectator",
+        });
+
+        clientC.sent.length = 0;
+        await roomDO.webSocketMessage(
+            clientC.serverSocket,
+            JSON.stringify({
+                type: "ROOM_STATE_REPLACE",
+                snapshot: {
+                    songTitle: "Blocked Attempt",
+                    channels: {},
+                    patterns: {},
+                    songClips: [],
+                    transport: {
+                        isPlaying: false,
+                        bpm: 120,
+                        currentStep: 0,
+                        currentBar: 0,
+                        songBar: 0,
+                        loopEnabled: true,
+                        mode: "pattern",
+                        playbackMode: "pattern",
+                        activePatternId: "pat-1",
+                    },
+                    shaderUniforms: {
+                        presetId: "prism-wave",
+                        intensity: 1,
+                        speed: 1,
+                        colorShift: 0,
+                        bassReactivity: 1,
+                        midReactivity: 0.8,
+                        trebleReactivity: 0.7,
+                    },
+                },
+            } satisfies ClientMessage),
+        );
+        expect(clientC.sent).toHaveLength(1);
+        const forbiddenFrame = JSON.parse(clientC.sent[0]!) as ServerMessage;
+        expect(forbiddenFrame.type).toBe("ERROR");
+
+        clientB.sent.length = 0;
+        await roomDO.webSocketMessage(
+            clientA.serverSocket,
+            JSON.stringify({
+                type: "ROOM_STATE_REPLACE",
+                snapshot: {
+                    songTitle: "Loaded Session",
+                    channels: {},
+                    patterns: {},
+                    songClips: [],
+                    transport: {
+                        isPlaying: false,
+                        bpm: 138,
+                        currentStep: 0,
+                        currentBar: 0,
+                        songBar: 0,
+                        loopEnabled: true,
+                        mode: "pattern",
+                        playbackMode: "pattern",
+                        activePatternId: "pat-1",
+                    },
+                    shaderUniforms: {
+                        presetId: "neon-tunnel",
+                        intensity: 1.2,
+                        speed: 1,
+                        colorShift: 0.2,
+                        bassReactivity: 1,
+                        midReactivity: 0.8,
+                        trebleReactivity: 0.7,
+                    },
+                },
+            } satisfies ClientMessage),
+        );
+
+        expect(clientB.sent).toHaveLength(1);
+        const replacedFrame = JSON.parse(clientB.sent[0]!) as ServerMessage;
+        expect(replacedFrame.type).toBe("ROOM_SNAPSHOT");
+        if (replacedFrame.type === "ROOM_SNAPSHOT") {
+            expect(replacedFrame.snapshot.songTitle).toBe("Loaded Session");
+            expect(replacedFrame.snapshot.transport.bpm).toBe(138);
+            expect(replacedFrame.snapshot.shaderUniforms.presetId).toBe("neon-tunnel");
+        }
     });
 });
