@@ -158,7 +158,12 @@ describe("SynthEngine — procedural reverb", () => {
     expect(ir.length).toBe(Math.floor(44100 * 0.5));
 
     const left = ir.getChannelData(0);
-    const startEnergy = Math.abs(left[0] ?? 0) + Math.abs(left[1] ?? 0) + Math.abs(left[2] ?? 0);
+    const preDelaySamples = Math.floor(44100 * 0.018);
+    expect(left[0]).toBe(0);
+    const startEnergy =
+      Math.abs(left[preDelaySamples] ?? 0) +
+      Math.abs(left[preDelaySamples + 1] ?? 0) +
+      Math.abs(left[preDelaySamples + 2] ?? 0);
     const endEnergy =
       Math.abs(left[left.length - 1] ?? 0) +
       Math.abs(left[left.length - 2] ?? 0) +
@@ -503,6 +508,152 @@ describe("SynthEngine melodic voices", () => {
         Number.NaN,
       );
     }).not.toThrow();
+  });
+
+  it("configures master compressor, reverb EQ, snare body, fractional guitar tuning, and optional stereo width", () => {
+    const mockCtx = createMockAudioContext();
+    const createdPanners: Array<{ pan: { setValueAtTime: ReturnType<typeof vi.fn> } }> = [];
+    const ctxWithStereo = {
+      ...mockCtx,
+      createStereoPanner: vi.fn(() => {
+        const panner = {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          pan: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+        };
+        createdPanners.push(panner);
+        return panner;
+      }),
+    };
+
+    const engine = new SynthEngine(ctxWithStereo as unknown as BaseAudioContext);
+
+    // Master compressor configured explicitly
+    const compressor = mockCtx.createDynamicsCompressor.mock.results[0]?.value;
+    expect(compressor.threshold.setValueAtTime).toHaveBeenCalledWith(-10, 0);
+    expect(compressor.knee.setValueAtTime).toHaveBeenCalledWith(12, 0);
+    expect(compressor.ratio.setValueAtTime).toHaveBeenCalledWith(3.5, 0);
+    expect(compressor.attack.setValueAtTime).toHaveBeenCalledWith(0.01, 0);
+    expect(compressor.release.setValueAtTime).toHaveBeenCalledWith(0.15, 0);
+
+    // Reverb return HPF (180Hz) and LPF (3800Hz) inserted
+    const filterCalls = mockCtx.createBiquadFilter.mock.results.map((r) => r.value);
+    expect(filterCalls.some((f) => f.type === "highpass")).toBe(true);
+    expect(filterCalls.some((f) => f.type === "lowpass")).toBe(true);
+
+    // Snare includes pitched body oscillator (195Hz -> 115Hz)
+    const oscBeforeSnare = mockCtx.createOscillator.mock.calls.length;
+    engine.triggerSnare(0.1, 0.9, 0.2);
+    expect(mockCtx.createOscillator.mock.calls.length).toBe(oscBeforeSnare + 1);
+
+    // PolyPad pans sawLeft (-0.45) and sawRight (+0.45)
+    engine.triggerMelodic("poly-pad", 0.2, 261.63, 0.5, 0.8, 0.2);
+    const padPans = createdPanners.map((p) => p.pan.setValueAtTime.mock.calls[0]?.[0]);
+    expect(padPans).toContain(-0.45);
+    expect(padPans).toContain(0.45);
+
+    // Piano & Electric Piano apply pitch-tracked stereo spread (low left, high right)
+    const panBeforeKeys = createdPanners.length;
+    engine.triggerPiano(0.3, midiToFrequency(36), 0.4, 0.8, 0.1); // C2 -> negative pan
+    engine.triggerMelodic("electric-piano", 0.3, midiToFrequency(96), 0.4, 0.8, 0.1); // C7 -> positive pan
+    expect(createdPanners[panBeforeKeys]?.pan.setValueAtTime.mock.calls[0]?.[0]).toBeLessThan(0);
+    expect(createdPanners[panBeforeKeys + 1]?.pan.setValueAtTime.mock.calls[0]?.[0]).toBeGreaterThan(0);
+
+    // Fractional-delay Karplus-Strong guitar renders finite samples cleanly up to C7 (2093 Hz)
+    engine.triggerGuitar(0.4, midiToFrequency(96), 0.4, 0.8, 0.1);
+    const guitarSource = mockCtx.createBufferSource.mock.results.at(-1)?.value;
+    expect(guitarSource?.buffer).toBeTruthy();
+  });
+
+  it("applies 18ms reverb pre-delay, caches PeriodicWave organ, uses Karplus-Strong clean-guitar, and reuses noiseBuffer with kit panning", () => {
+    const mockCtx = createMockAudioContext();
+    const createdPanners: Array<{ pan: { setValueAtTime: ReturnType<typeof vi.fn> } }> = [];
+    const periodicWaveMock = { __wave: true };
+    const createPeriodicWave = vi.fn(() => periodicWaveMock);
+    const setPeriodicWaveSpy = vi.fn();
+
+    mockCtx.createOscillator.mockImplementation(() => ({
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      type: "sine",
+      frequency: {
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      detune: {
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      setPeriodicWave: setPeriodicWaveSpy,
+      start: vi.fn(),
+      stop: vi.fn(),
+    }));
+
+    const ctxFull = {
+      ...mockCtx,
+      createPeriodicWave,
+      createStereoPanner: vi.fn(() => {
+        const panner = {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          pan: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+        };
+        createdPanners.push(panner);
+        return panner;
+      }),
+    };
+
+    // 1. Reverb impulse response starts with ~18ms silent pre-delay
+    const impulse = createReverbImpulseResponse(ctxFull as unknown as BaseAudioContext, 1.0, 2.5);
+    const leftData = impulse.getChannelData(0);
+    const preDelaySamples = Math.floor(44100 * 0.018);
+    expect(leftData[0]).toBe(0);
+    expect(leftData[preDelaySamples - 1]).toBe(0);
+
+    const engine = new SynthEngine(ctxFull as unknown as BaseAudioContext);
+
+    // 2. Cached PeriodicWave organ uses 1 oscillator per note and caches the wave
+    const oscBeforeOrgan = mockCtx.createOscillator.mock.calls.length;
+    engine.triggerMelodic("organ", 0.1, 261.63, 0.4, 0.8, 0.1);
+    engine.triggerMelodic("organ", 0.2, 329.63, 0.4, 0.8, 0.1);
+    expect(createPeriodicWave).toHaveBeenCalledTimes(1);
+    expect(mockCtx.createOscillator.mock.calls.length).toBe(oscBeforeOrgan + 2);
+    expect(setPeriodicWaveSpy).toHaveBeenCalledTimes(2);
+
+    // 3. Clean guitar uses Karplus-Strong buffer source + pitch-tracked pan
+    const sourcesBeforeClean = mockCtx.createBufferSource.mock.calls.length;
+    engine.triggerMelodic("clean-guitar", 0.3, midiToFrequency(40), 0.4, 0.8, 0.1);
+    expect(mockCtx.createBufferSource.mock.calls.length).toBe(sourcesBeforeClean + 1);
+
+    // 4. Zero-allocation percussion noise reuse across open-hat, clap, rimshot, shaker
+    const buffersBeforePerc = mockCtx.createBuffer.mock.calls.length;
+    const pannersBeforePerc = createdPanners.length;
+    engine.triggerHiHat(0.4, 0.8, 0.1);
+    engine.triggerPercussion("open-hat", 0.45, 0.8, 0.1);
+    engine.triggerPercussion("shaker", 0.5, 0.8, 0.1);
+    engine.triggerPercussion("tom-low", 0.55, 0.8, 0.1);
+    engine.triggerPercussion("tom-mid", 0.6, 0.8, 0.1);
+    engine.triggerPercussion("tom-high", 0.65, 0.8, 0.1);
+    engine.triggerPercussion("clap", 0.7, 0.8, 0.1);
+    engine.triggerPercussion("rimshot", 0.75, 0.8, 0.1);
+
+    expect(mockCtx.createBuffer.mock.calls.length).toBe(buffersBeforePerc);
+
+    // Stereo drum kit placement (tom-mid, clap, rimshot stay centered with no panner)
+    const percPans = createdPanners
+      .slice(pannersBeforePerc)
+      .map((p) => p.pan.setValueAtTime.mock.calls[0]?.[0]);
+    expect(percPans).toEqual([0.15, 0.18, -0.2, -0.25, 0.25]);
   });
 });
 

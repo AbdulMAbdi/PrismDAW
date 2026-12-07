@@ -9,17 +9,27 @@ export function createReverbImpulseResponse(
   ctx: BaseAudioContext,
   durationSec = 1.8,
   decay = 2.5,
+  preDelaySec = 0.018,
 ): AudioBuffer {
   const safeDuration = Math.max(0.05, durationSec);
   const safeDecay = Math.max(0.1, decay);
   const length = Math.max(1, Math.floor(ctx.sampleRate * safeDuration));
+  const preDelaySamples = Math.min(
+    Math.floor(length * 0.25),
+    Math.max(0, Math.floor(ctx.sampleRate * Math.max(0, preDelaySec))),
+  );
+  const tailLength = Math.max(1, length - preDelaySamples);
   const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
 
   for (let ch = 0; ch < 2; ch++) {
     const channelData = impulse.getChannelData(ch);
-    for (let i = 0; i < length; i++) {
-      const env = Math.pow(1 - i / length, safeDecay);
-      channelData[i] = (Math.random() * 2 - 1) * env;
+    // Keep pre-delay silent so dry transients stay crisp before the reverb tail blooms
+    for (let i = 0; i < preDelaySamples; i++) {
+      channelData[i] = 0;
+    }
+    for (let i = 0; i < tailLength; i++) {
+      const env = Math.pow(1 - i / tailLength, safeDecay);
+      channelData[preDelaySamples + i] = (Math.random() * 2 - 1) * env;
     }
   }
 
@@ -35,12 +45,29 @@ export class SynthEngine {
   private compressor: DynamicsCompressorNode;
   private noiseBuffer: AudioBuffer;
   private guitarBufferCache = new Map<number, AudioBuffer>();
+  private organWave: PeriodicWave | null = null;
+  private subSaturationCurve: Float32Array<ArrayBuffer> | null = null;
 
   constructor(ctx: BaseAudioContext) {
     this.ctx = ctx;
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.8;
     this.compressor = ctx.createDynamicsCompressor();
+    // Explicit musical glue-compressor settings so 3–5 note chords sum cleanly without pumping
+    if (
+      this.compressor.threshold &&
+      this.compressor.knee &&
+      this.compressor.ratio &&
+      this.compressor.attack &&
+      this.compressor.release
+    ) {
+      const t0 = typeof ctx.currentTime === "number" && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      this.compressor.threshold.setValueAtTime(-10, t0);
+      this.compressor.knee.setValueAtTime(12, t0);
+      this.compressor.ratio.setValueAtTime(3.5, t0);
+      this.compressor.attack.setValueAtTime(0.01, t0);
+      this.compressor.release.setValueAtTime(0.15, t0);
+    }
     this.masterGain.connect(this.compressor);
 
     if (typeof ctx.createConvolver === "function") {
@@ -48,7 +75,27 @@ export class SynthEngine {
       const returnGain = ctx.createGain();
       convolver.buffer = createReverbImpulseResponse(ctx, 1.8, 2.5);
       returnGain.gain.value = 0.4;
-      convolver.connect(returnGain);
+
+      // EQ the reverb return (180 Hz HPF -> 3800 Hz LPF) for warm space without hiss or mud
+      if (typeof ctx.createBiquadFilter === "function") {
+        const t0 = typeof ctx.currentTime === "number" && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+        const reverbHp = ctx.createBiquadFilter();
+        reverbHp.type = "highpass";
+        reverbHp.frequency.setValueAtTime(180, t0);
+        reverbHp.Q.setValueAtTime(0.7, t0);
+
+        const reverbLp = ctx.createBiquadFilter();
+        reverbLp.type = "lowpass";
+        reverbLp.frequency.setValueAtTime(3800, t0);
+        reverbLp.Q.setValueAtTime(0.7, t0);
+
+        convolver.connect(reverbHp);
+        reverbHp.connect(reverbLp);
+        reverbLp.connect(returnGain);
+      } else {
+        convolver.connect(returnGain);
+      }
+
       returnGain.connect(this.masterGain);
       this.reverbConvolver = convolver;
       this.reverbReturnGain = returnGain;
@@ -92,6 +139,55 @@ export class SynthEngine {
     sendGain.connect(this.reverbConvolver);
   }
 
+  /**
+   * Routes a voice through a guarded StereoPannerNode (bypassing when pan === 0 or
+   * createStereoPanner is unavailable in minimal/mocked contexts).
+   */
+  private routeWithPan(
+    sourceNode: AudioNode,
+    pan: number,
+    time: number,
+    reverbSend = 0,
+  ): void {
+    const clampedPan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+    if (clampedPan === 0 || typeof this.ctx.createStereoPanner !== "function") {
+      this.routeWithReverbSend(sourceNode, reverbSend);
+      return;
+    }
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(clampedPan, time);
+    sourceNode.connect(panner);
+    this.routeWithReverbSend(panner, reverbSend);
+  }
+
+  /**
+   * Routes a melodic voice through a subtle pitch-tracked StereoPannerNode (low notes left,
+   * high notes right) when supported by the current BaseAudioContext.
+   */
+  private routeWithPitchPan(
+    sourceNode: AudioNode,
+    freqHz: number,
+    time: number,
+    reverbSend = 0,
+    maxSpread = 0.22,
+  ): void {
+    const midiApprox = 69 + 12 * Math.log2(Math.max(20, freqHz) / 440);
+    const normalized = Math.max(-1, Math.min(1, (midiApprox - 60) / 30));
+    this.routeWithPan(sourceNode, normalized * maxSpread, time, reverbSend);
+  }
+
+  private getOrCreateOrganWave(): PeriodicWave | null {
+    if (this.organWave) return this.organWave;
+    if (typeof this.ctx.createPeriodicWave !== "function") return null;
+
+    // Classic drawbar harmonic weights: 1x (8'), 2x (4'), 3x (2-2/3'), 4x (2'), 6x (1-1/3'), 8x (1')
+    const real = new Float32Array(9);
+    const imag = new Float32Array([0, 0.75, 0.55, 0.28, 0.22, 0, 0.12, 0, 0.08]);
+    this.organWave = this.ctx.createPeriodicWave(real, imag);
+    return this.organWave;
+  }
+
   private createNoiseBuffer(): AudioBuffer {
     const length = this.ctx.sampleRate; // 1 second of white noise
     const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
@@ -102,8 +198,10 @@ export class SynthEngine {
     return buffer;
   }
 
-  // Kick: Sine wave with a fast pitch drop (150Hz -> 40Hz)
+  // Kick: Sine wave with a fast pitch drop (150Hz -> 40Hz) and click-free 2ms onset
   triggerKick(time: number, velocity = 1, reverbSend = 0): void {
+    const safeVel = Math.max(0.01, Math.min(1, velocity));
+    const peakGain = Math.max(0.001, safeVel * 0.75);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
@@ -111,7 +209,8 @@ export class SynthEngine {
     osc.frequency.setValueAtTime(150, time);
     osc.frequency.exponentialRampToValueAtTime(40, time + 0.12);
 
-    gain.gain.setValueAtTime(velocity, time);
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(peakGain, time + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.3);
 
     osc.connect(gain);
@@ -121,45 +220,72 @@ export class SynthEngine {
     osc.stop(time + 0.31);
   }
 
-  // Snare: Bandpass-filtered noise burst + short 180Hz body tone
+  // Snare: Highpass-filtered noise snap + pitched 195Hz -> 115Hz body tone (click-free 2ms onset)
   triggerSnare(time: number, velocity = 1, reverbSend = 0): void {
+    const safeVel = Math.max(0.01, Math.min(1, velocity));
+    const attackSec = 0.002;
+
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
+    noise.loop = true;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = "highpass";
     filter.frequency.setValueAtTime(1000, time);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(velocity * 0.7, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, time);
+    noiseGain.gain.linearRampToValueAtTime(safeVel * 0.62, time + attackSec);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
 
     noise.connect(filter);
-    filter.connect(gain);
-    this.routeWithReverbSend(gain, reverbSend);
+    filter.connect(noiseGain);
+    this.routeWithReverbSend(noiseGain, reverbSend);
 
-    noise.start(time);
+    // Pitched drum shell body (195Hz -> 115Hz over 60ms, 110ms decay)
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = "triangle";
+    bodyOsc.frequency.setValueAtTime(195, time);
+    bodyOsc.frequency.exponentialRampToValueAtTime(115, time + 0.06);
+
+    const bodyGain = this.ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, time);
+    bodyGain.gain.linearRampToValueAtTime(safeVel * 0.42, time + attackSec);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, time + 0.11);
+
+    bodyOsc.connect(bodyGain);
+    this.routeWithReverbSend(bodyGain, reverbSend);
+
+    noise.start(time, Math.random() * 0.4);
     noise.stop(time + 0.2);
+    bodyOsc.start(time);
+    bodyOsc.stop(time + 0.12);
   }
 
-  // Hi-Hat: Highpass-filtered noise with very tight decay
+  // Hi-Hat: Highpass-filtered noise with tight decay, click-free 1.5ms onset, and subtle right pan
   triggerHiHat(time: number, velocity = 1, reverbSend = 0): void {
+    const safeVel = Number.isFinite(velocity) ? Math.max(0, Math.min(1, velocity)) : 0;
+    if (safeVel <= 0) return;
+
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
+    noise.loop = true;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = "highpass";
     filter.frequency.setValueAtTime(7000, time);
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(velocity * 0.4, time);
+    const peakGain = Math.max(0.001, safeVel * 0.38);
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(peakGain, time + 0.0015);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
 
     noise.connect(filter);
     filter.connect(gain);
-    this.routeWithReverbSend(gain, reverbSend);
+    this.routeWithPan(gain, 0.15, time, reverbSend);
 
-    noise.start(time);
+    noise.start(time, Math.random() * 0.4);
     noise.stop(time + 0.06);
   }
 
@@ -176,7 +302,7 @@ export class SynthEngine {
     const gain = this.ctx.createGain();
     const safeDuration = Math.max(0.08, durationSec);
     const stopTime = time + safeDuration;
-    const peakGain = Math.max(0, velocity * 0.5);
+    const peakGain = Math.max(0, velocity * 0.28);
     osc.type = "sawtooth";
     osc.frequency.setValueAtTime(freqHz, time);
 
@@ -184,11 +310,12 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(1800, time);
     filter.frequency.exponentialRampToValueAtTime(300, time + Math.min(0.2, safeDuration));
 
-    gain.gain.setValueAtTime(peakGain, time);
-
     if (peakGain === 0) {
+      gain.gain.setValueAtTime(0, time);
       gain.gain.setValueAtTime(0, stopTime);
     } else {
+      gain.gain.setValueAtTime(0.0001, time);
+      gain.gain.linearRampToValueAtTime(peakGain, time + 0.003);
       gain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
     }
 
@@ -227,9 +354,9 @@ export class SynthEngine {
     modGain.gain.setValueAtTime(peakModDepth, time);
     modGain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
 
-    // 4. Main amplitude envelope
+    // 4. Main amplitude envelope (calibrated for polyphonic chord headroom)
     const ampGain = this.ctx.createGain();
-    const peakLevel = Math.max(0.001, velocity * 0.45);
+    const peakLevel = Math.max(0.001, velocity * 0.28);
     ampGain.gain.setValueAtTime(0.001, time);
     ampGain.gain.linearRampToValueAtTime(peakLevel, time + 0.01); // 10ms soft attack
     ampGain.gain.exponentialRampToValueAtTime(
@@ -242,9 +369,9 @@ export class SynthEngine {
     modulator.connect(modGain);
     modGain.connect(carrier.frequency);
 
-    // Wire audio output: carrier -> ampGain -> masterGain
+    // Wire audio output with subtle pitch-tracked stereo width
     carrier.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPitchPan(ampGain, freqHz, time, reverbSend, 0.22);
 
     carrier.start(time);
     modulator.start(time);
@@ -273,8 +400,9 @@ export class SynthEngine {
     bodyFilter.frequency.setValueAtTime(3200, time);
 
     const ampGain = this.ctx.createGain();
-    const peakLevel = Math.max(0.001, velocity * 0.7);
-    ampGain.gain.setValueAtTime(peakLevel, time);
+    const peakLevel = Math.max(0.001, velocity * 0.32);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakLevel, time + 0.0025);
     ampGain.gain.setValueAtTime(peakLevel, time + safeDuration);
     ampGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
 
@@ -380,9 +508,9 @@ export class SynthEngine {
     filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
     filter.frequency.exponentialRampToValueAtTime(Math.max(120, settledCutoff), filterDecayEnd);
 
-    // 3. Crisp, click-free pluck amplitude envelope
+    // 3. Crisp, click-free pluck amplitude envelope (calibrated for polyphonic headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.75);
+    const peakGain = Math.max(0.001, safeVel * 0.3);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -418,16 +546,16 @@ export class SynthEngine {
     const stopTime = sustainEnd + releaseSec;
     const filterDecayEnd = time + Math.max(attackSec + 0.02, Math.min(safeDuration * 0.8, 0.22));
 
-    // 1. Primary sawtooth + slightly detuned sawtooth for singing lead presence
+    // 1. Primary sawtooth + symmetrically detuned sawtooth (-4 / +4 cents) for centered pitch
     const leadOsc = this.ctx.createOscillator();
     leadOsc.type = "sawtooth";
     leadOsc.frequency.setValueAtTime(safeFreq, time);
-    leadOsc.detune.setValueAtTime(-5, time);
+    leadOsc.detune.setValueAtTime(-4, time);
 
     const harmonyOsc = this.ctx.createOscillator();
     harmonyOsc.type = "sawtooth";
     harmonyOsc.frequency.setValueAtTime(safeFreq, time);
-    harmonyOsc.detune.setValueAtTime(6, time);
+    harmonyOsc.detune.setValueAtTime(4, time);
 
     const harmonyGain = this.ctx.createGain();
     harmonyGain.gain.setValueAtTime(0.42 * safeVel, time);
@@ -447,7 +575,7 @@ export class SynthEngine {
 
     // 3. Click-free amplitude envelope with clear sustain and smooth release
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.72);
+    const peakGain = Math.max(0.001, safeVel * 0.3);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -485,16 +613,16 @@ export class SynthEngine {
     const sustainEnd = time + Math.max(attackSec + 0.02, safeDuration);
     const stopTime = sustainEnd + releaseSec;
 
-    // 1. Detuned sawtooth pair + centered triangle body for warm poly width
+    // 1. Tightly detuned sawtooth pair (±4.5 cents) + centered triangle body for lush poly chords
     const sawLeft = this.ctx.createOscillator();
     sawLeft.type = "sawtooth";
     sawLeft.frequency.setValueAtTime(safeFreq, time);
-    sawLeft.detune.setValueAtTime(-9, time);
+    sawLeft.detune.setValueAtTime(-4.5, time);
 
     const sawRight = this.ctx.createOscillator();
     sawRight.type = "sawtooth";
     sawRight.frequency.setValueAtTime(safeFreq, time);
-    sawRight.detune.setValueAtTime(9, time);
+    sawRight.detune.setValueAtTime(4.5, time);
 
     const triCenter = this.ctx.createOscillator();
     triCenter.type = "triangle";
@@ -522,17 +650,29 @@ export class SynthEngine {
       sustainEnd,
     );
 
-    // 3. Soft swell attack + smooth release envelope
+    // 3. Soft swell attack + smooth release envelope (calibrated for stacked chords)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.62);
+    const peakGain = Math.max(0.001, safeVel * 0.24);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
     ampGain.gain.setValueAtTime(peakGain, sustainEnd);
     ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
-    sawLeft.connect(sawGain);
-    sawRight.connect(sawGain);
+    if (typeof this.ctx.createStereoPanner === "function") {
+      const panLeft = this.ctx.createStereoPanner();
+      panLeft.pan.setValueAtTime(-0.45, time);
+      const panRight = this.ctx.createStereoPanner();
+      panRight.pan.setValueAtTime(0.45, time);
+
+      sawLeft.connect(panLeft);
+      panLeft.connect(sawGain);
+      sawRight.connect(panRight);
+      panRight.connect(sawGain);
+    } else {
+      sawLeft.connect(sawGain);
+      sawRight.connect(sawGain);
+    }
     triCenter.connect(triGain);
 
     sawGain.connect(filter);
@@ -592,9 +732,9 @@ export class SynthEngine {
     filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
     filter.frequency.exponentialRampToValueAtTime(Math.max(90, mutedCutoff), filterDropEnd);
 
-    // 3. Tight, click-free amplitude envelope
+    // 3. Tight, click-free amplitude envelope (calibrated for polyphonic headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.78);
+    const peakGain = Math.max(0.001, safeVel * 0.3);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -623,58 +763,38 @@ export class SynthEngine {
     const safeFreq = Math.max(45, Math.min(freqHz, 3500));
     const safeVel = Math.max(0.05, Math.min(1, velocity));
     const safeDuration = Math.max(0.08, durationSec);
-    const attackSec = 0.0035;
+    const attackSec = 0.0025;
     const releaseSec = 0.14;
 
     const sustainEnd = time + Math.max(attackSec + 0.02, safeDuration);
     const stopTime = sustainEnd + releaseSec;
-    const filterDecayEnd = time + Math.max(attackSec + 0.04, Math.min(safeDuration * 0.85, 0.35));
 
-    // 1. Warm triangle fundamental + subtle sawtooth for string overtones
-    const bodyOsc = this.ctx.createOscillator();
-    bodyOsc.type = "triangle";
-    bodyOsc.frequency.setValueAtTime(safeFreq, time);
+    // 1. Karplus-Strong physical plucked string buffer
+    const buffer = this.getOrCreateGuitarBuffer(safeFreq);
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
 
-    const overtoneOsc = this.ctx.createOscillator();
-    overtoneOsc.type = "sawtooth";
-    overtoneOsc.frequency.setValueAtTime(safeFreq, time);
-
-    const overtoneGain = this.ctx.createGain();
-    overtoneGain.gain.setValueAtTime(0.28 * safeVel, time);
-
-    // 2. Natural string damping lowpass filter (brighter on pick, warmer as it rings)
+    // 2. Warm, velocity-sensitive lowpass tone filter (~2600–5200 Hz)
     const filter = this.ctx.createBiquadFilter();
     filter.type = "lowpass";
+    filter.frequency.setValueAtTime(2600 + safeVel * 2600, time);
+    filter.Q.setValueAtTime(0.85, time);
 
-    const peakCutoff = Math.min(6500, Math.max(1100, safeFreq * (4.5 + safeVel * 4.5)));
-    const dampedCutoff = Math.min(peakCutoff * 0.45, Math.max(380, safeFreq * 1.6));
-
-    filter.Q.setValueAtTime(1.1 + safeVel * 0.8, time);
-    filter.frequency.setValueAtTime(Math.max(250, dampedCutoff), time);
-    filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(120, dampedCutoff), filterDecayEnd);
-
-    // 3. Plucked string amplitude envelope (quick pick attack + smooth natural decay)
+    // 3. Click-free onset + natural string ring release
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.75);
-    const tailLevel = Math.max(0.001, peakGain * 0.42);
+    const peakGain = Math.max(0.001, safeVel * 0.32);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
-    ampGain.gain.exponentialRampToValueAtTime(tailLevel, sustainEnd);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
     ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
-    bodyOsc.connect(filter);
-    overtoneOsc.connect(overtoneGain);
-    overtoneGain.connect(filter);
-
+    source.connect(filter);
     filter.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.18);
 
-    bodyOsc.start(time);
-    overtoneOsc.start(time);
-    bodyOsc.stop(stopTime + 0.01);
-    overtoneOsc.stop(stopTime + 0.01);
+    source.start(time);
+    source.stop(stopTime + 0.01);
   }
 
   private triggerOrgan(
@@ -693,7 +813,41 @@ export class SynthEngine {
     const sustainEnd = time + Math.max(attackSec + 0.015, safeDuration);
     const stopTime = sustainEnd + releaseSec;
 
-    // Classic drawbar harmonic weights: [ratio, relativeGain]
+    // Gentle lowpass filter for smooth tonewheel presence
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(
+      Math.min(9000, Math.max(1800, safeFreq * 6 + safeVel * 1500)),
+      time,
+    );
+    filter.Q.setValueAtTime(0.7, time);
+
+    // Steady organ gate envelope with click-free attack and release
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.26);
+
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+    const organWave = this.getOrCreateOrganWave();
+    if (organWave) {
+      // Single cached PeriodicWave oscillator replaces 4 separate sine nodes
+      const osc = this.ctx.createOscillator();
+      osc.setPeriodicWave(organWave);
+      osc.frequency.setValueAtTime(safeFreq, time);
+
+      osc.connect(filter);
+      filter.connect(ampGain);
+      this.routeWithReverbSend(ampGain, reverbSend);
+
+      osc.start(time);
+      osc.stop(stopTime + 0.01);
+      return;
+    }
+
+    // Fallback multi-sine drawbar stack when createPeriodicWave is unavailable
     const drawbars: Array<[number, number]> = [
       [1, 0.75], // 8' fundamental
       [2, 0.55], // 4' octave
@@ -708,7 +862,6 @@ export class SynthEngine {
 
     for (const [ratio, weight] of drawbars) {
       const harmonicFreq = safeFreq * ratio;
-      // Avoid folding/harshness above ~12 kHz
       if (harmonicFreq > 12000) continue;
 
       const osc = this.ctx.createOscillator();
@@ -722,24 +875,6 @@ export class SynthEngine {
       drawbarGain.connect(mixGain);
       oscs.push(osc);
     }
-
-    // Gentle lowpass filter for smooth tonewheel presence
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(
-      Math.min(9000, Math.max(1800, safeFreq * 6 + safeVel * 1500)),
-      time,
-    );
-    filter.Q.setValueAtTime(0.7, time);
-
-    // Steady organ gate envelope with click-free attack and release
-    const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.72);
-
-    ampGain.gain.setValueAtTime(0.0001, time);
-    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
-    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
-    ampGain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
     mixGain.connect(filter);
     filter.connect(ampGain);
@@ -786,7 +921,8 @@ export class SynthEngine {
 
     const peakCutoff = Math.min(8500, Math.max(900, safeFreq * (5.5 + safeVel * 5.0)));
     const sustainCutoff = Math.min(peakCutoff * 0.55, Math.max(450, safeFreq * 2.2));
-    const resonanceQ = 3.5 + safeVel * 3.0;
+    // Cap Q to keep chords funky without harsh resonant spikes
+    const resonanceQ = 2.2 + safeVel * 1.4;
 
     filter.Q.setValueAtTime(resonanceQ, time);
     filter.frequency.setValueAtTime(Math.max(250, sustainCutoff), time);
@@ -795,7 +931,7 @@ export class SynthEngine {
 
     // 3. Click-free amplitude envelope with crisp funk release
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.72);
+    const peakGain = Math.max(0.001, safeVel * 0.28);
     const sustainLevel = Math.max(0.001, peakGain * 0.62);
 
     ampGain.gain.setValueAtTime(0.0001, time);
@@ -840,7 +976,7 @@ export class SynthEngine {
     filter.Q.setValueAtTime(0.9, time);
 
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, velocity * 0.65);
+    const peakGain = Math.max(0.001, velocity * 0.28);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -867,20 +1003,20 @@ export class SynthEngine {
     const safeVel = Math.max(0.05, Math.min(1, velocity));
     const safeDuration = Math.max(0.06, durationSec);
     const attackSec = 0.006;
-    const bellDecaySec = Math.min(safeDuration + 0.04, 0.09);
+    const bellDecaySec = Math.min(safeDuration + 0.02, 0.055);
     const releaseSec = 0.18;
 
     const sustainEnd = time + Math.max(attackSec + 0.02, safeDuration);
     const stopTime = sustainEnd + releaseSec;
 
-    // 1. Tine/bell FM modulator (short glassy attack transient, stronger on higher velocity)
-    const bellRatio = safeFreq > 900 ? 4 : 7;
+    // 1. Warm Rhodes-style tine FM modulator (2x/3x ratio, gentle index, tight decay for clean chords)
+    const bellRatio = safeFreq > 900 ? 2 : 3;
     const bellMod = this.ctx.createOscillator();
     bellMod.type = "sine";
     bellMod.frequency.setValueAtTime(safeFreq * bellRatio, time);
 
     const bellModGain = this.ctx.createGain();
-    const peakBellDeviation = safeFreq * (0.4 + safeVel * 1.45);
+    const peakBellDeviation = safeFreq * (0.25 + safeVel * 0.85);
     bellModGain.gain.setValueAtTime(0.0001, time);
     bellModGain.gain.linearRampToValueAtTime(peakBellDeviation, time + 0.003);
     bellModGain.gain.exponentialRampToValueAtTime(
@@ -922,7 +1058,7 @@ export class SynthEngine {
 
     // 5. Click-free amplitude envelope with gentle decay over held notes
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.72);
+    const peakGain = Math.max(0.001, safeVel * 0.28);
     const sustainLevel = Math.max(0.001, peakGain * 0.68);
 
     ampGain.gain.setValueAtTime(0.0001, time);
@@ -935,7 +1071,7 @@ export class SynthEngine {
     overtoneGain.connect(filter);
 
     filter.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.22);
 
     bellMod.start(time);
     carrier.start(time);
@@ -979,6 +1115,7 @@ export class SynthEngine {
           pitchDropSec: 0.085,
           decaySec: 0.26,
           cutoffHz: 950,
+          pan: -0.25,
         });
         break;
       case "tom-mid":
@@ -988,6 +1125,7 @@ export class SynthEngine {
           pitchDropSec: 0.075,
           decaySec: 0.21,
           cutoffHz: 1350,
+          pan: 0,
         });
         break;
       case "tom-high":
@@ -997,6 +1135,7 @@ export class SynthEngine {
           pitchDropSec: 0.065,
           decaySec: 0.165,
           cutoffHz: 1900,
+          pan: 0.25,
         });
         break;
       case "cowbell":
@@ -1042,7 +1181,7 @@ export class SynthEngine {
 
     // 3. Two-stage cowbell envelope (sharp strike + metallic decay)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.68);
+    const peakGain = Math.max(0.001, safeVel * 0.5);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1075,9 +1214,10 @@ export class SynthEngine {
     const totalEndSec = swellSec + decaySec;
     const stopTime = time + totalEndSec + 0.02;
 
-    // 1. Filtered noise texture
+    // 1. Filtered noise texture (reuses shared noiseBuffer to avoid per-hit allocation)
     const noiseSource = this.ctx.createBufferSource();
-    noiseSource.buffer = this.createWhiteNoiseBuffer(totalEndSec + 0.04);
+    noiseSource.buffer = this.noiseBuffer;
+    noiseSource.loop = true;
 
     // 2. Highpass filter to isolate crisp shaker sizzle
     const hpFilter = this.ctx.createBiquadFilter();
@@ -1087,7 +1227,7 @@ export class SynthEngine {
 
     // 3. Soft swell + quick taper envelope
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.58);
+    const peakGain = Math.max(0.001, safeVel * 0.46);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + swellSec);
@@ -1095,9 +1235,9 @@ export class SynthEngine {
 
     noiseSource.connect(hpFilter);
     hpFilter.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPan(ampGain, -0.2, time, reverbSend);
 
-    noiseSource.start(time);
+    noiseSource.start(time, Math.random() * 0.4);
     noiseSource.stop(stopTime);
   }
 
@@ -1111,6 +1251,7 @@ export class SynthEngine {
       pitchDropSec: number;
       decaySec: number;
       cutoffHz: number;
+      pan: number;
     },
   ): void {
     const safeVel = Math.max(0.05, Math.min(1, velocity));
@@ -1138,7 +1279,7 @@ export class SynthEngine {
 
     // 3. Click-free attack + smooth drum decay envelope
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.85);
+    const peakGain = Math.max(0.001, safeVel * 0.56);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1146,7 +1287,7 @@ export class SynthEngine {
 
     bodyOsc.connect(lpFilter);
     lpFilter.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPan(ampGain, tuning.pan, time, reverbSend);
 
     bodyOsc.start(time);
     bodyOsc.stop(stopTime);
@@ -1177,9 +1318,10 @@ export class SynthEngine {
     pitchGain.gain.setValueAtTime(0.75, time);
     pitchGain.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
 
-    // 2. Crisp stick transient via narrow bandpass noise
+    // 2. Crisp stick transient via narrow bandpass noise (reuses shared noiseBuffer)
     const noiseSource = this.ctx.createBufferSource();
-    noiseSource.buffer = this.createWhiteNoiseBuffer(decaySec + 0.03);
+    noiseSource.buffer = this.noiseBuffer;
+    noiseSource.loop = true;
 
     const bpFilter = this.ctx.createBiquadFilter();
     bpFilter.type = "bandpass";
@@ -1193,7 +1335,7 @@ export class SynthEngine {
 
     // 3. Master voice gain + click-free envelope
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.78);
+    const peakGain = Math.max(0.001, safeVel * 0.52);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1209,7 +1351,7 @@ export class SynthEngine {
     this.routeWithReverbSend(ampGain, reverbSend);
 
     pitchOsc.start(time);
-    noiseSource.start(time);
+    noiseSource.start(time, Math.random() * 0.4);
     pitchOsc.stop(stopTime);
     noiseSource.stop(stopTime);
   }
@@ -1226,9 +1368,10 @@ export class SynthEngine {
     const totalEndSec = tailStartSec + tailDecaySec;
     const stopTime = time + totalEndSec + 0.02;
 
-    // 1. Noise source for layered clap bursts + tail
+    // 1. Noise source for layered clap bursts + tail (reuses shared noiseBuffer)
     const noiseSource = this.ctx.createBufferSource();
-    noiseSource.buffer = this.createWhiteNoiseBuffer(totalEndSec + 0.05);
+    noiseSource.buffer = this.noiseBuffer;
+    noiseSource.loop = true;
 
     // 2. Bandpass filter for crisp mid-high clap snap
     const bpFilter = this.ctx.createBiquadFilter();
@@ -1238,7 +1381,7 @@ export class SynthEngine {
 
     // 3. Amplitude envelope: stacked micro-bursts followed by decaying tail
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.75);
+    const peakGain = Math.max(0.001, safeVel * 0.55);
 
     ampGain.gain.setValueAtTime(0.0001, time);
 
@@ -1264,20 +1407,8 @@ export class SynthEngine {
     bpFilter.connect(ampGain);
     this.routeWithReverbSend(ampGain, reverbSend);
 
-    noiseSource.start(time);
+    noiseSource.start(time, Math.random() * 0.4);
     noiseSource.stop(stopTime);
-  }
-
-  private createWhiteNoiseBuffer(durationSec = 0.5): AudioBuffer {
-    const sampleRate = this.ctx.sampleRate;
-    const length = Math.max(1, Math.floor(sampleRate * durationSec));
-    const buffer = this.ctx.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-
-    for (let i = 0; i < length; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
-    return buffer;
   }
 
   private triggerOpenHat(
@@ -1290,9 +1421,10 @@ export class SynthEngine {
     const decaySec = 0.18 + safeVel * 0.16; // ~0.20s to 0.34s open decay
     const stopTime = time + decaySec + 0.02;
 
-    // 1. Airy white-noise source
+    // 1. Airy white-noise source (reuses shared noiseBuffer)
     const noiseSource = this.ctx.createBufferSource();
-    noiseSource.buffer = this.createWhiteNoiseBuffer(decaySec + 0.05);
+    noiseSource.buffer = this.noiseBuffer;
+    noiseSource.loop = true;
 
     // 2. Subtle metallic high-frequency ring
     const metalOsc = this.ctx.createOscillator();
@@ -1309,9 +1441,9 @@ export class SynthEngine {
     hpFilter.frequency.setValueAtTime(6800, time);
     hpFilter.Q.setValueAtTime(0.8, time);
 
-    // 4. Click-free attack + smooth open decay envelope
+    // 4. Click-free attack + smooth open decay envelope with subtle right-side kit placement
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.65);
+    const peakGain = Math.max(0.001, safeVel * 0.48);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1322,9 +1454,9 @@ export class SynthEngine {
     metalGain.connect(hpFilter);
 
     hpFilter.connect(ampGain);
-    this.routeWithReverbSend(ampGain, reverbSend);
+    this.routeWithPan(ampGain, 0.18, time, reverbSend);
 
-    noiseSource.start(time);
+    noiseSource.start(time, Math.random() * 0.4);
     metalOsc.start(time);
     noiseSource.stop(stopTime);
     metalOsc.stop(stopTime);
@@ -1344,7 +1476,7 @@ export class SynthEngine {
     filter.Q.setValueAtTime(1.5, time);
 
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, velocity * 0.65);
+    const peakGain = Math.max(0.001, velocity * 0.28);
     const stopTime = time + 0.09;
 
     ampGain.gain.setValueAtTime(0.0001, time);
@@ -1451,9 +1583,9 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(peakCutoff, time);
     filter.frequency.exponentialRampToValueAtTime(Math.max(45, restCutoff), filterDecayEnd);
 
-    // 4. Click-free amplitude envelope with smooth release
+    // 4. Click-free amplitude envelope with smooth release (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.82);
+    const peakGain = Math.max(0.001, safeVel * 0.5);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1492,11 +1624,11 @@ export class SynthEngine {
     const stopTime = sustainEnd + releaseSec;
     const filterDecayEnd = time + Math.max(attackSec + 0.02, Math.min(safeDuration, 0.25));
 
-    // 1. Primary sawtooth oscillator with subtle analog pitch drift
+    // 1. Primary sawtooth oscillator pitch-locked to subOsc (centered detune = 0)
     const sawOsc = this.ctx.createOscillator();
     sawOsc.type = "sawtooth";
     sawOsc.frequency.setValueAtTime(safeFreq, time);
-    sawOsc.detune.setValueAtTime(4, time);
+    sawOsc.detune.setValueAtTime(0, time);
 
     const sawGain = this.ctx.createGain();
     sawGain.gain.setValueAtTime(0.65, time);
@@ -1522,9 +1654,9 @@ export class SynthEngine {
     filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
     filter.frequency.exponentialRampToValueAtTime(Math.max(45, sustainCutoff), filterDecayEnd);
 
-    // 4. Click-free amplitude envelope
+    // 4. Click-free amplitude envelope (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.78);
+    const peakGain = Math.max(0.001, safeVel * 0.48);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1597,9 +1729,9 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(Math.min(6000, Math.max(500, safeFreq * 10)), time);
     filter.Q.setValueAtTime(1.1, time);
 
-    // 4. Click-free amplitude envelope
+    // 4. Click-free amplitude envelope (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.8);
+    const peakGain = Math.max(0.001, safeVel * 0.48);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1662,7 +1794,7 @@ export class SynthEngine {
 
     // 4. Tight amplitude envelope with click-free attack and release
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.8);
+    const peakGain = Math.max(0.001, safeVel * 0.48);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1725,9 +1857,9 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(peakCutoff, time);
     filter.frequency.exponentialRampToValueAtTime(Math.max(50, restCutoff), filterEnd);
 
-    // Click-free amplitude envelope
+    // Click-free amplitude envelope (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.78);
+    const peakGain = Math.max(0.001, safeVel * 0.46);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1784,9 +1916,9 @@ export class SynthEngine {
       Math.max(time + attackSec + 0.02, filterDecayEnd),
     );
 
-    // 3. Click-free amplitude envelope
+    // 3. Click-free amplitude envelope (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.72);
+    const peakGain = Math.max(0.001, safeVel * 0.44);
 
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
@@ -1814,6 +1946,13 @@ export class SynthEngine {
       curve[i] = Math.tanh(drive * x) / norm;
     }
     return curve;
+  }
+
+  private getOrCreateSubSaturationCurve(): Float32Array<ArrayBuffer> {
+    if (!this.subSaturationCurve) {
+      this.subSaturationCurve = this.createSoftSaturationCurve(1.8);
+    }
+    return this.subSaturationCurve;
   }
 
   private triggerSubBass(
@@ -1855,14 +1994,14 @@ export class SynthEngine {
     filter.frequency.setValueAtTime(cutoffHz, time);
     filter.Q.setValueAtTime(0.8, time);
 
-    // 3. Soft tanh saturation for warm low-end presence
+    // 3. Soft tanh saturation for warm low-end presence (cached curve — zero per-note allocation)
     const shaper = this.ctx.createWaveShaper();
-    shaper.curve = this.createSoftSaturationCurve(1.4 + safeVel * 0.8);
+    shaper.curve = this.getOrCreateSubSaturationCurve();
     shaper.oversample = "2x";
 
-    // 4. Click-free amplitude envelope
+    // 4. Click-free amplitude envelope (calibrated for low-end headroom)
     const ampGain = this.ctx.createGain();
-    const peakGain = Math.max(0.001, safeVel * 0.85);
+    const peakGain = Math.max(0.001, safeVel * 0.52);
     ampGain.gain.setValueAtTime(0.0001, time);
     ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
     ampGain.gain.setValueAtTime(peakGain, sustainEnd);
@@ -1893,7 +2032,7 @@ export class SynthEngine {
     const safeDuration = Math.max(0.05, durationSec);
     const releaseSec = 0.08;
     const stopTime = time + safeDuration + releaseSec;
-    const peakGain = Math.max(0.001, velocity * 0.75);
+    const peakGain = Math.max(0.001, velocity * 0.46);
 
     const osc = this.ctx.createOscillator();
     const ampGain = this.ctx.createGain();
@@ -1962,8 +2101,16 @@ export class SynthEngine {
     source.buffer = playbackBuffer;
     source.playbackRate.setValueAtTime(safeRate, safeTime);
 
+    // 4ms fade-in / fade-out (clamped safely for short clips) prevents pops at trimmed edges
+    const audibleDuration = remainingDuration / safeRate;
+    const fadeSec = Math.min(0.004, audibleDuration * 0.25);
+    const endTime = safeTime + audibleDuration;
+
     const ampGain = this.ctx.createGain();
-    ampGain.gain.setValueAtTime(safeGain, safeTime);
+    ampGain.gain.setValueAtTime(0.0001, safeTime);
+    ampGain.gain.linearRampToValueAtTime(safeGain, safeTime + fadeSec);
+    ampGain.gain.setValueAtTime(safeGain, Math.max(safeTime + fadeSec, endTime - fadeSec));
+    ampGain.gain.linearRampToValueAtTime(0.0001, endTime);
 
     if (clip.filterType !== "none" && typeof this.ctx.createBiquadFilter === "function") {
       const filter = this.ctx.createBiquadFilter();
@@ -1996,28 +2143,49 @@ export class SynthEngine {
     const audioBuffer = this.ctx.createBuffer(1, bufferLength, sampleRate);
     const output = audioBuffer.getChannelData(0);
 
-    // Delay line length determines fundamental pitch (N = sampleRate / f0)
-    const period = Math.max(2, Math.round(sampleRate / freqHz));
-    const delayLine = new Float32Array(period);
+    // Fractional-delay Karplus-Strong accounting for the 0.5-sample phase lag
+    // of the two-point averaging filter, keeping all-pass frac in [0.5, 1.5) for cleanest phase.
+    const exactPeriod = Math.max(2.5, sampleRate / freqHz - 0.5);
+    const intDelay = Math.max(2, Math.floor(exactPeriod - 0.5));
+    const frac = exactPeriod - intDelay;
+    const allpassCoeff = (1 - frac) / (1 + frac);
 
-    // Seed delay line with a burst of white noise (the "pluck")
-    for (let i = 0; i < period; i++) {
-      delayLine[i] = Math.random() * 2 - 1;
+    const delayLine = new Float32Array(intDelay);
+
+    // Seed delay line with zero-mean white noise (the "pluck") to avoid DC thump
+    let sum = 0;
+    for (let i = 0; i < intDelay; i++) {
+      const sample = Math.random() * 2 - 1;
+      delayLine[i] = sample;
+      sum += sample;
+    }
+    const mean = sum / intDelay;
+    for (let i = 0; i < intDelay; i++) {
+      delayLine[i] = (delayLine[i] ?? 0) - mean;
     }
 
-    // Two-point averaging lowpass filter + damping factor simulates string energy loss
-    const damping = 0.996;
+    // Frequency-compensated damping so low and high notes ring with balanced sustain
+    const damping = Math.min(
+      0.9985,
+      Math.max(0.992, Math.pow(0.996, 220 / Math.max(60, freqHz))),
+    );
     let pointer = 0;
+    let prevDelayed = delayLine[intDelay - 1] ?? 0;
+    let prevLp = 0;
+    let prevApOut = 0;
 
     for (let i = 0; i < bufferLength; i++) {
-      const currentSample = delayLine[pointer] ?? 0;
-      const nextPointer = (pointer + 1) % period;
-      const nextSample = delayLine[nextPointer] ?? 0;
+      const delayed = delayLine[pointer] ?? 0;
+      const lp = 0.5 * (delayed + prevDelayed) * damping;
+      prevDelayed = delayed;
 
-      const filtered = 0.5 * (currentSample + nextSample) * damping;
-      output[i] = currentSample;
-      delayLine[pointer] = filtered;
-      pointer = nextPointer;
+      const ap = allpassCoeff * (lp - prevApOut) + prevLp;
+      prevLp = lp;
+      prevApOut = ap;
+
+      output[i] = ap;
+      delayLine[pointer] = ap;
+      pointer = (pointer + 1) % intDelay;
     }
 
     this.guitarBufferCache.set(cacheKey, audioBuffer);
