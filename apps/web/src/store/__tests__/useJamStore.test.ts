@@ -337,6 +337,7 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
     it("hydrates legacy 6-instrument snapshots without injecting sub-bass", () => {
       const legacy = createDefaultRoomSnapshot("legacy-6ch");
       delete legacy.channels["sub-bass"];
+      delete legacy.patterns["pat-1"]?.channels;
       delete legacy.patterns["pat-1"]?.stepsByChannel["sub-bass"];
       delete legacy.patterns["pat-1"]?.notesByChannel["sub-bass"];
       delete legacy.patterns["pat-1"]?.reverbByChannel["sub-bass"];
@@ -389,6 +390,7 @@ describe("useJamStore — Transport loop, BPM clamping & stop reset", () => {
 
     it("normalizes legacy snapshots missing volumeByChannel by falling back to channel.volume or 0.75", () => {
       const legacy = createDefaultRoomSnapshot("legacy-room");
+      delete legacy.patterns["pat-1"]?.channels;
       delete legacy.patterns["pat-1"]?.volumeByChannel;
       legacy.channels.kick!.volume = 0.65;
       legacy.channels.snare!.volume = Number.NaN;

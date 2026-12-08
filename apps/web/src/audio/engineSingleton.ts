@@ -3,6 +3,7 @@ import {
     isPercussionChannel,
     PIANO_ROLL_MIN_STEP_SIZE,
     resolveChannelPatternVolume,
+    resolvePatternChannels,
 } from "@prismdaw/shared";
 import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
@@ -377,7 +378,7 @@ export function getAudioEngine(): {
                         schedulePatternAtStep(
                             engine,
                             pattern,
-                            channels,
+                            resolvePatternChannels(pattern, channels),
                             localStep,
                             event.time,
                             stepDurationSec,
@@ -410,7 +411,7 @@ export function getAudioEngine(): {
                     schedulePatternAtStep(
                         engine,
                         activePattern,
-                        channels,
+                        resolvePatternChannels(activePattern, channels),
                         stepInPattern,
                         event.time,
                         stepDurationSec,

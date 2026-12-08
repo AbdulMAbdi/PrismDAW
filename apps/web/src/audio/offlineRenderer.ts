@@ -1,4 +1,8 @@
-import { PIANO_ROLL_MIN_STEP_SIZE, resolveChannelPatternVolume } from "@prismdaw/shared";
+import {
+  PIANO_ROLL_MIN_STEP_SIZE,
+  resolveChannelPatternVolume,
+  resolvePatternChannels,
+} from "@prismdaw/shared";
 import type {
   BoothClip,
   Channel,
@@ -123,9 +127,11 @@ function schedulePatternStep(
   localStep: number,
   timeSec: number,
   stepDurationSec: number,
-  audibleChannels: Set<string>,
 ): void {
-  for (const [channelId, channel] of Object.entries(snapshot.channels)) {
+  const patternChannels = resolvePatternChannels(pattern, snapshot.channels);
+  const audibleChannels = getAudibleChannelIds(patternChannels);
+
+  for (const [channelId, channel] of Object.entries(patternChannels)) {
     if (!audibleChannels.has(channelId)) continue;
 
     const channelVolume = resolveChannelPatternVolume(pattern, channel);
@@ -170,7 +176,6 @@ export async function renderProjectToWav(
 
   const sampleRate = Math.round(options.sampleRate);
   const stepDurationSec = secondsPerSixteenth(snapshot.transport.bpm);
-  const audibleChannels = getAudibleChannelIds(snapshot.channels);
 
   // 1. Determine total steps based on export scope
   let totalSteps = 16;
@@ -207,7 +212,6 @@ export async function renderProjectToWav(
           step,
           step * stepDurationSec,
           stepDurationSec,
-          audibleChannels,
         );
       }
     }
@@ -237,7 +241,6 @@ export async function renderProjectToWav(
           localStep,
           timeSec,
           stepDurationSec,
-          audibleChannels,
         );
       }
     }

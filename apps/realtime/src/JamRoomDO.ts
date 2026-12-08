@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   clampPianoMidi,
+  cloneChannelMap,
   normalizePianoNoteTiming,
   createDefaultRoomSnapshot,
   createEmptySteps,
@@ -8,6 +9,7 @@ import {
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
   resolveChannelPatternVolume,
+  resolvePatternChannels,
   validateProducerName,
 } from "@prismdaw/shared";
 import type {
@@ -92,14 +94,28 @@ function normalizeChannel(raw: Channel, fallbackOrder: number): Channel {
 
 function normalizePatternChannels(
   pattern: Pattern,
-  channels: Record<string, Channel>,
+  fallbackChannels: Record<string, Channel>,
 ): Pattern {
+  const rawSourceChannels =
+    pattern.channels && Object.keys(pattern.channels).length > 0
+      ? pattern.channels
+      : cloneChannelMap(fallbackChannels);
+
+  const normalizedChannels: Record<string, Channel> = {};
+  Object.entries(rawSourceChannels)
+    .slice(0, MAX_CHANNELS)
+    .forEach(([id, ch], idx) => {
+      if (!ch || typeof ch !== "object") return;
+      const channelId = ch.id || id;
+      normalizedChannels[channelId] = normalizeChannel({ ...ch, id: channelId }, idx);
+    });
+
   const nextSteps: Pattern["stepsByChannel"] = {};
   const nextNotes: Pattern["notesByChannel"] = {};
   const nextReverb: Pattern["reverbByChannel"] = {};
   const nextVolume: Record<string, number> = {};
 
-  for (const [channelId, channel] of Object.entries(channels)) {
+  for (const [channelId, channel] of Object.entries(normalizedChannels)) {
     const existingSteps = pattern.stepsByChannel?.[channelId];
     if (existingSteps && existingSteps.length === pattern.lengthSteps) {
       nextSteps[channelId] = existingSteps;
@@ -135,17 +151,21 @@ function normalizePatternChannels(
         };
       });
 
-    nextReverb[channelId] = clampUnit(pattern.reverbByChannel?.[channelId], 0);
-    nextVolume[channelId] = resolveChannelPatternVolume(
-      pattern,
-      channel,
-      DEFAULT_CHANNEL_VOLUME,
-    );
+    const rev = clampUnit(pattern.reverbByChannel?.[channelId] ?? channel.reverbSend, 0);
+    const vol = resolveChannelPatternVolume(pattern, channel, DEFAULT_CHANNEL_VOLUME);
+    nextReverb[channelId] = rev;
+    nextVolume[channelId] = vol;
+    normalizedChannels[channelId] = {
+      ...channel,
+      volume: vol,
+      reverbSend: rev,
+    };
   }
 
   return {
     ...pattern,
     name: sanitizeLabel(pattern.name, `Pattern ${pattern.id}`),
+    channels: normalizedChannels,
     stepsByChannel: nextSteps,
     notesByChannel: nextNotes,
     reverbByChannel: nextReverb,
@@ -825,6 +845,15 @@ export class JamRoomDO extends DurableObject<Env> {
           ...(pattern.reverbByChannel ?? {}),
           [message.channelId]: clamped,
         };
+        if (pattern.channels?.[message.channelId]) {
+          pattern.channels = {
+            ...pattern.channels,
+            [message.channelId]: {
+              ...pattern.channels[message.channelId]!,
+              reverbSend: clamped,
+            },
+          };
+        }
 
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);
@@ -1186,30 +1215,47 @@ export class JamRoomDO extends DurableObject<Env> {
           });
           return;
         }
-        if (Object.keys(this.roomState.channels).length >= MAX_CHANNELS) {
+
+        const targetPatternId =
+          message.patternId ??
+          this.roomState.transport.activePatternId ??
+          Object.keys(this.roomState.patterns)[0];
+        const targetPattern = targetPatternId ? this.roomState.patterns[targetPatternId] : undefined;
+        if (!targetPattern || !targetPatternId) return;
+
+        const currentPatternChannels = cloneChannelMap(
+          resolvePatternChannels(targetPattern, this.roomState.channels),
+        );
+        if (Object.keys(currentPatternChannels).length >= MAX_CHANNELS) {
           this.sendToSocket(ws, {
             type: "ERROR",
             code: "MAX_CHANNELS_REACHED",
-            message: `Cannot exceed ${MAX_CHANNELS} channels per studio.`,
+            message: `Cannot exceed ${MAX_CHANNELS} channels per pattern.`,
           });
           return;
         }
         const rawChannel = message.channel;
-        if (!rawChannel?.id || this.roomState.channels[rawChannel.id]) return;
+        if (!rawChannel?.id || currentPatternChannels[rawChannel.id]) return;
 
-        const nextOrder = Object.keys(this.roomState.channels).length;
+        const nextOrder = Object.keys(currentPatternChannels).length;
         const nextChannel = normalizeChannel({ ...rawChannel, order: nextOrder }, nextOrder);
 
-        this.roomState.channels[nextChannel.id] = nextChannel;
-        for (const pattern of Object.values(this.roomState.patterns)) {
-          pattern.stepsByChannel[nextChannel.id] ??= createEmptySteps(pattern.lengthSteps);
-          pattern.notesByChannel[nextChannel.id] ??= [];
-          pattern.reverbByChannel[nextChannel.id] ??= 0;
-          pattern.volumeByChannel = {
-            ...(pattern.volumeByChannel ?? {}),
-            [nextChannel.id]:
-              pattern.volumeByChannel?.[nextChannel.id] ?? DEFAULT_CHANNEL_VOLUME,
-          };
+        targetPattern.channels = {
+          ...currentPatternChannels,
+          [nextChannel.id]: nextChannel,
+        };
+        targetPattern.stepsByChannel[nextChannel.id] ??= createEmptySteps(
+          targetPattern.lengthSteps,
+        );
+        targetPattern.notesByChannel[nextChannel.id] ??= [];
+        targetPattern.reverbByChannel[nextChannel.id] ??= nextChannel.reverbSend;
+        targetPattern.volumeByChannel = {
+          ...(targetPattern.volumeByChannel ?? {}),
+          [nextChannel.id]: nextChannel.volume,
+        };
+
+        if (targetPatternId === this.roomState.transport.activePatternId) {
+          this.roomState.channels = cloneChannelMap(targetPattern.channels);
         }
 
         this.roomState.seq += 1;
@@ -1218,6 +1264,7 @@ export class JamRoomDO extends DurableObject<Env> {
           type: "CHANNEL_ADD",
           seq: this.roomState.seq,
           senderId,
+          patternId: targetPatternId,
           channel: nextChannel,
         });
         break;
@@ -1232,34 +1279,47 @@ export class JamRoomDO extends DurableObject<Env> {
           });
           return;
         }
-        if (!this.roomState.channels[message.channelId]) return;
 
-        if (Object.keys(this.roomState.channels).length <= MIN_CHANNELS) {
+        const targetPatternId =
+          message.patternId ??
+          this.roomState.transport.activePatternId ??
+          Object.keys(this.roomState.patterns)[0];
+        const targetPattern = targetPatternId ? this.roomState.patterns[targetPatternId] : undefined;
+        if (!targetPattern || !targetPatternId) return;
+
+        const currentPatternChannels = cloneChannelMap(
+          resolvePatternChannels(targetPattern, this.roomState.channels),
+        );
+        if (!currentPatternChannels[message.channelId]) return;
+
+        if (Object.keys(currentPatternChannels).length <= MIN_CHANNELS) {
           this.sendToSocket(ws, {
             type: "ERROR",
             code: "MIN_CHANNELS_REACHED",
-            message: `At least ${MIN_CHANNELS} channel must remain in the studio.`,
+            message: `At least ${MIN_CHANNELS} channel must remain in the pattern.`,
           });
           return;
         }
 
-        delete this.roomState.channels[message.channelId];
+        delete currentPatternChannels[message.channelId];
 
-        // Re-compact channel orders cleanly after deletion
-        const remaining = Object.values(this.roomState.channels).sort(
-          (a, b) => (a.order ?? 0) - (b.order ?? 0),
-        );
-        remaining.forEach((ch, idx) => {
-          this.roomState.channels[ch.id] = { ...ch, order: idx };
-        });
+        const compacted: Record<string, Channel> = {};
+        Object.values(currentPatternChannels)
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          .forEach((ch, idx) => {
+            compacted[ch.id] = { ...ch, order: idx };
+          });
 
-        for (const pattern of Object.values(this.roomState.patterns)) {
-          delete pattern.stepsByChannel[message.channelId];
-          delete pattern.notesByChannel[message.channelId];
-          delete pattern.reverbByChannel[message.channelId];
-          if (pattern.volumeByChannel) {
-            delete pattern.volumeByChannel[message.channelId];
-          }
+        targetPattern.channels = compacted;
+        delete targetPattern.stepsByChannel[message.channelId];
+        delete targetPattern.notesByChannel[message.channelId];
+        delete targetPattern.reverbByChannel[message.channelId];
+        if (targetPattern.volumeByChannel) {
+          delete targetPattern.volumeByChannel[message.channelId];
+        }
+
+        if (targetPatternId === this.roomState.transport.activePatternId) {
+          this.roomState.channels = cloneChannelMap(compacted);
         }
 
         this.roomState.seq += 1;
@@ -1268,6 +1328,7 @@ export class JamRoomDO extends DurableObject<Env> {
           type: "CHANNEL_REMOVE",
           seq: this.roomState.seq,
           senderId,
+          patternId: targetPatternId,
           channelId: message.channelId,
         });
         break;
@@ -1284,12 +1345,22 @@ export class JamRoomDO extends DurableObject<Env> {
         }
         if (!Array.isArray(message.channelIds) || message.channelIds.length === 0) return;
 
-        const currentKeys = Object.keys(this.roomState.channels);
+        const targetPatternId =
+          message.patternId ??
+          this.roomState.transport.activePatternId ??
+          Object.keys(this.roomState.patterns)[0];
+        const targetPattern = targetPatternId ? this.roomState.patterns[targetPatternId] : undefined;
+        if (!targetPattern || !targetPatternId) return;
+
+        const currentPatternChannels = cloneChannelMap(
+          resolvePatternChannels(targetPattern, this.roomState.channels),
+        );
+        const currentKeys = Object.keys(currentPatternChannels);
         const seen = new Set<string>();
         const normalizedIds: string[] = [];
 
         for (const id of message.channelIds) {
-          if (typeof id === "string" && this.roomState.channels[id] && !seen.has(id)) {
+          if (typeof id === "string" && currentPatternChannels[id] && !seen.has(id)) {
             seen.add(id);
             normalizedIds.push(id);
           }
@@ -1301,12 +1372,18 @@ export class JamRoomDO extends DurableObject<Env> {
           }
         }
 
+        const reordered: Record<string, Channel> = {};
         normalizedIds.forEach((id, idx) => {
-          const ch = this.roomState.channels[id];
+          const ch = currentPatternChannels[id];
           if (ch) {
-            this.roomState.channels[id] = { ...ch, order: idx };
+            reordered[id] = { ...ch, order: idx };
           }
         });
+
+        targetPattern.channels = reordered;
+        if (targetPatternId === this.roomState.transport.activePatternId) {
+          this.roomState.channels = cloneChannelMap(reordered);
+        }
 
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);
@@ -1314,6 +1391,7 @@ export class JamRoomDO extends DurableObject<Env> {
           type: "CHANNEL_REORDER",
           seq: this.roomState.seq,
           senderId,
+          patternId: targetPatternId,
           channelIds: normalizedIds,
         });
         break;
@@ -1329,8 +1407,11 @@ export class JamRoomDO extends DurableObject<Env> {
           return;
         }
         const pattern = this.roomState.patterns[message.patternId];
-        const channel = this.roomState.channels[message.channelId];
-        if (!pattern || !channel || !Number.isFinite(message.volume)) return;
+        if (!pattern || !Number.isFinite(message.volume)) return;
+
+        const patternChannels = resolvePatternChannels(pattern, this.roomState.channels);
+        const channel = patternChannels[message.channelId];
+        if (!channel) return;
 
         const currentVolume = resolveChannelPatternVolume(
           pattern,
@@ -1342,6 +1423,15 @@ export class JamRoomDO extends DurableObject<Env> {
           ...(pattern.volumeByChannel ?? {}),
           [message.channelId]: clampedVolume,
         };
+        if (pattern.channels?.[message.channelId]) {
+          pattern.channels = {
+            ...pattern.channels,
+            [message.channelId]: {
+              ...pattern.channels[message.channelId]!,
+              volume: clampedVolume,
+            },
+          };
+        }
 
         this.roomState.seq += 1;
         await this.ctx.storage.put("roomState", this.roomState);

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { PrismLogo } from "@/components/PrismLogo";
 import { createStudioSessionPath } from "@/components/daw/StartSessionButton";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
-import { ThemeSelect } from "@/components/daw/ThemeSelect";
+import { ThemePicker } from "@/components/daw/ThemePicker";
 import {
   PrismaticStageCanvas,
   type SpectrumBand,
@@ -314,7 +314,7 @@ export function LandingSoundstage() {
             <PrismLogo size="md" showWordmark={false} />
           </div>
           <div className="flex justify-end">
-            <ThemeSelect />
+            <ThemePicker />
           </div>
         </div>
       </header>

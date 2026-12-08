@@ -520,6 +520,40 @@ export function createDefaultChannels(): Record<string, Channel> {
     };
 }
 
+export function cloneChannelMap(channels: Record<string, Channel>): Record<string, Channel> {
+    const cloned: Record<string, Channel> = {};
+    const sorted = Object.values(channels).sort((a, b) => {
+        const orderA = typeof a.order === "number" && Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
+        const orderB = typeof b.order === "number" && Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
+        if (orderA !== orderB) return orderA - orderB;
+        return a.name.localeCompare(b.name);
+    });
+
+    sorted.forEach((channel, idx) => {
+        cloned[channel.id] = {
+            ...channel,
+            instrumentId: channel.instrumentId ?? channel.id,
+            order: idx,
+            ...(channel.synthParams ? { synthParams: { ...channel.synthParams } } : {}),
+        };
+    });
+
+    return cloned;
+}
+
+export function resolvePatternChannels(
+    pattern: Pick<Pattern, "channels"> | undefined,
+    fallbackChannels?: Record<string, Channel>,
+): Record<string, Channel> {
+    if (pattern?.channels && Object.keys(pattern.channels).length > 0) {
+        return pattern.channels;
+    }
+    if (fallbackChannels && Object.keys(fallbackChannels).length > 0) {
+        return fallbackChannels;
+    }
+    return createDefaultChannels();
+}
+
 export function createDefaultPatterns(): Record<string, Pattern> {
     return {
         "pat-1": {
@@ -528,6 +562,7 @@ export function createDefaultPatterns(): Record<string, Pattern> {
             color: "#8b5cf6",
             lengthSteps: 16,
             lockedByUserId: null,
+            channels: createDefaultChannels(),
             stepsByChannel: {
                 kick: createEmptySteps(),
                 snare: createEmptySteps(),
@@ -599,71 +634,180 @@ export function getPatternDisplayName(pattern: Pick<Pattern, "id" | "name">): st
     return trimmed && trimmed.length > 0 ? trimmed : pattern.id;
 }
 
-export function getSongDisplayTitle(songTitle?: string | null): string {
-    const trimmed = songTitle?.trim();
-    return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_SONG_TITLE;
+export const STUDIO_NAME_MAX_LENGTH = 48;
+
+export function sanitizeStudioName(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    return raw.trim().replace(/\s+/g, " ").slice(0, STUDIO_NAME_MAX_LENGTH).trim();
 }
 
-export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
-    const normalizedChannels: Record<string, Channel> = {};
-    const channelEntries = Object.entries(snapshot.channels ?? {});
+export function isCustomStudioName(name: string | null | undefined): boolean {
+    const cleaned = sanitizeStudioName(name);
+    if (!cleaned) return false;
+    const lower = cleaned.toLowerCase();
+    return lower !== DEFAULT_SONG_TITLE.toLowerCase() && lower !== "untitled studio";
+}
 
-    channelEntries.forEach(([key, channel], index) => {
+function toSafeFilenameSlug(raw: string): string {
+    return raw
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[/\\:*?"<>|]/g, " ")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, "");
+}
+
+export function sanitizeExportFilename(
+    studioName: string | null | undefined,
+    fallbackRoomCode: string,
+): string {
+    if (isCustomStudioName(studioName)) {
+        const fromStudio = toSafeFilenameSlug(sanitizeStudioName(studioName));
+        if (fromStudio.length > 0) {
+            return fromStudio;
+        }
+    }
+    const fromRoom = toSafeFilenameSlug(fallbackRoomCode ?? "");
+    return fromRoom.length > 0 ? fromRoom : "prism-studio";
+}
+
+export function getSongDisplayTitle(songTitle?: string | null): string {
+    const cleaned = sanitizeStudioName(songTitle);
+    return cleaned.length > 0 ? cleaned : DEFAULT_SONG_TITLE;
+}
+
+function normalizeChannelRecord(
+    rawChannels: Record<string, Channel> | undefined,
+): Record<string, Channel> {
+    const normalized: Record<string, Channel> = {};
+    const entries = Object.entries(rawChannels ?? {});
+
+    entries.forEach(([key, channel], index) => {
+        if (!channel || typeof channel !== "object") return;
+        const id = channel.id || key;
         const defaultOrderIdx = DEFAULT_CHANNEL_ORDER.indexOf(
-            channel.id as (typeof DEFAULT_CHANNEL_ORDER)[number],
+            id as (typeof DEFAULT_CHANNEL_ORDER)[number],
         );
-        const rawVolume = typeof channel.volume === "number" && Number.isFinite(channel.volume)
-            ? channel.volume
-            : DEFAULT_CHANNEL_VOLUME;
+        const rawVolume =
+            typeof channel.volume === "number" && Number.isFinite(channel.volume)
+                ? channel.volume
+                : DEFAULT_CHANNEL_VOLUME;
         const clampedVolume = Math.max(0, Math.min(1, rawVolume));
+        const rawReverb =
+            typeof channel.reverbSend === "number" && Number.isFinite(channel.reverbSend)
+                ? channel.reverbSend
+                : 0;
+        const clampedReverb = Math.max(0, Math.min(1, rawReverb));
 
-        normalizedChannels[key] = {
+        normalized[id] = {
             ...channel,
-            instrumentId: channel.instrumentId ?? channel.id,
+            id,
+            instrumentId: channel.instrumentId ?? id,
             volume: clampedVolume,
+            reverbSend: clampedReverb,
             order:
                 typeof channel.order === "number" && Number.isFinite(channel.order)
                     ? channel.order
                     : defaultOrderIdx >= 0
                         ? defaultOrderIdx
                         : index,
+            ...(channel.synthParams ? { synthParams: { ...channel.synthParams } } : {}),
         };
     });
 
+    return normalized;
+}
+
+export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
+    const rawGlobal = normalizeChannelRecord(snapshot.channels);
+    const fallbackGlobalChannels =
+        Object.keys(rawGlobal).length > 0 ? rawGlobal : createDefaultChannels();
+
     const normalizedPatterns: Record<string, Pattern> = {};
     for (const [patternId, pattern] of Object.entries(snapshot.patterns ?? {})) {
-        const reverbByChannel: Record<string, number> = {
-            ...(pattern.reverbByChannel ?? {}),
-        };
-        const volumeByChannel: Record<string, number> = {
-            ...(pattern.volumeByChannel ?? {}),
-        };
+        const rawPatternChannels =
+            pattern.channels && Object.keys(pattern.channels).length > 0
+                ? normalizeChannelRecord(pattern.channels)
+                : cloneChannelMap(fallbackGlobalChannels);
 
-        for (const [channelId, channel] of Object.entries(normalizedChannels)) {
-            const rawRev = reverbByChannel[channelId];
-            reverbByChannel[channelId] =
+        const lengthSteps =
+            typeof pattern.lengthSteps === "number" && Number.isFinite(pattern.lengthSteps)
+                ? Math.max(16, Math.round(pattern.lengthSteps))
+                : 16;
+
+        const stepsByChannel: Record<string, Step[]> = {};
+        const notesByChannel: Record<string, PianoNote[]> = {};
+        const reverbByChannel: Record<string, number> = {};
+        const volumeByChannel: Record<string, number> = {};
+        const syncedPatternChannels: Record<string, Channel> = {};
+
+        for (const [channelId, channel] of Object.entries(rawPatternChannels)) {
+            const existingSteps = pattern.stepsByChannel?.[channelId];
+            if (existingSteps && existingSteps.length === lengthSteps) {
+                stepsByChannel[channelId] = existingSteps;
+            } else if (existingSteps && existingSteps.length > lengthSteps) {
+                stepsByChannel[channelId] = existingSteps.slice(0, lengthSteps);
+            } else {
+                const base = existingSteps ?? [];
+                const extra = Array.from(
+                    { length: Math.max(0, lengthSteps - base.length) },
+                    (_, idx) => ({
+                        index: base.length + idx,
+                        active: false,
+                        velocity: 0.85,
+                    }),
+                );
+                stepsByChannel[channelId] = [...base, ...extra];
+            }
+
+            if (Array.isArray(pattern.notesByChannel?.[channelId])) {
+                notesByChannel[channelId] = pattern.notesByChannel[channelId]!;
+            } else if (isMelodicChannel(channel)) {
+                notesByChannel[channelId] = [];
+            }
+
+            const rawRev = pattern.reverbByChannel?.[channelId];
+            const clampedRev =
                 typeof rawRev === "number" && Number.isFinite(rawRev)
                     ? Math.max(0, Math.min(1, rawRev))
                     : 0;
+            reverbByChannel[channelId] = clampedRev;
 
-            volumeByChannel[channelId] = resolveChannelPatternVolume(
+            const resolvedVol = resolveChannelPatternVolume(
                 pattern,
                 channel,
                 DEFAULT_CHANNEL_VOLUME,
             );
+            volumeByChannel[channelId] = resolvedVol;
+
+            syncedPatternChannels[channelId] = channel;
         }
 
         normalizedPatterns[patternId] = {
             ...pattern,
+            lengthSteps,
+            channels: syncedPatternChannels,
+            stepsByChannel,
+            notesByChannel,
             reverbByChannel,
             volumeByChannel,
         };
     }
 
+    const activePatternId = snapshot.transport?.activePatternId;
+    const activePattern =
+        (activePatternId ? normalizedPatterns[activePatternId] : undefined) ??
+        Object.values(normalizedPatterns)[0];
+    const topLevelChannels = activePattern?.channels
+        ? cloneChannelMap(activePattern.channels)
+        : fallbackGlobalChannels;
+
     return {
         ...snapshot,
-        songTitle: getSongDisplayTitle(snapshot.songTitle),
-        channels: normalizedChannels,
+        songTitle: getSongDisplayTitle(snapshot.studioName ?? snapshot.songTitle),
+        channels: topLevelChannels,
         patterns: normalizedPatterns,
     };
 }

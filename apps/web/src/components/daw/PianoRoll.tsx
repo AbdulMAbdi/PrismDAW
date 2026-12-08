@@ -13,6 +13,7 @@ import {
   PIANO_ROLL_MIN_MIDI,
   PIANO_ROLL_SNAP_OPTIONS,
   resolveChannelPatternVolume,
+  resolvePatternChannels,
   roundStep,
   selectNotesInMarquee,
   shiftNotesByOctave,
@@ -135,10 +136,11 @@ export function PianoRoll() {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
-  const melodicChannels = Object.values(channels)
+  const patternChannels = resolvePatternChannels(activePattern, channels);
+  const melodicChannels = Object.values(patternChannels)
     .filter((ch) => isMelodicChannel(ch))
     .sort((a, b) => getChannelSortRank(a) - getChannelSortRank(b));
-  const selectedChannel = channels[selectedPianoChannelId] ?? melodicChannels[0];
+  const selectedChannel = patternChannels[selectedPianoChannelId] ?? melodicChannels[0];
   const notes =
     activePattern && selectedChannel
       ? (activePattern.notesByChannel[selectedChannel.id] ?? [])

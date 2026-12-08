@@ -116,6 +116,8 @@ export interface Pattern {
   name: string;
   color: string;
   lengthSteps: number;
+  /** Per-pattern instrument/channel lineup; populated from legacy RoomSnapshot.channels on migration. */
+  channels?: Record<string, Channel>;
   stepsByChannel: Record<string, Step[]>;
   notesByChannel: Record<string, PianoNote[]>;
   reverbByChannel: Record<string, number>;

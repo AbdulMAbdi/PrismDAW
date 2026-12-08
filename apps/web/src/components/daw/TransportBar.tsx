@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { PrismLogo } from "@/components/PrismLogo";
 import {
@@ -14,9 +14,15 @@ import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
 import { StudioHelpModal } from "@/components/daw/StudioHelpModal";
-import { ThemeSelect } from "@/components/daw/ThemeSelect";
+import { ThemePicker } from "@/components/daw/ThemePicker";
+import { resolveExportFilename } from "@/lib/exportFilename";
 import { useJamStore } from "@/store/useJamStore";
-import { normalizeRoomSnapshot } from "@prismdaw/shared";
+import {
+  isCustomStudioName,
+  normalizeRoomSnapshot,
+  sanitizeExportFilename,
+  STUDIO_NAME_MAX_LENGTH,
+} from "@prismdaw/shared";
 import type {
   RoomSnapshot,
   SavedProjectRecord,
@@ -33,11 +39,11 @@ export function formatStepTime(steps: number, bpm: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-function sanitizeFilenameSegment(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "room";
-}
+const DEFAULT_DOCUMENT_TITLE = "Prism — Live Browser Music Studio";
 
 export function TransportBar({ roomId }: { roomId: string }) {
+  const songTitle = useJamStore((s) => s.songTitle);
+  const renameSong = useJamStore((s) => s.renameSong);
   const isPlaying = useJamStore((s) => s.transport.isPlaying);
   const bpm = useJamStore((s) => s.transport.bpm);
   const playbackMode = useJamStore((s) => s.transport.playbackMode ?? s.transport.mode);
@@ -54,6 +60,10 @@ export function TransportBar({ roomId }: { roomId: string }) {
 
   const [isEditingBpm, setIsEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
+  const [isEditingStudioName, setIsEditingStudioName] = useState(false);
+  const [studioNameDraft, setStudioNameDraft] = useState("");
+  const studioNameInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Save / Load modal state
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
@@ -73,6 +83,9 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [wavFilenameDraft, setWavFilenameDraft] = useState("");
+  const [jsonFilenameDraft, setJsonFilenameDraft] = useState("");
+  const wavFilenameInputRef = useRef<HTMLInputElement | null>(null);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
 
@@ -80,10 +93,54 @@ export function TransportBar({ roomId }: { roomId: string }) {
     setTransportBpm(bpm);
   }, [bpm]);
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = isCustomStudioName(songTitle)
+      ? `${songTitle} — Prism`
+      : DEFAULT_DOCUMENT_TITLE;
+    return () => {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+    };
+  }, [songTitle]);
+
+  useEffect(() => {
+    if (!isExportModalOpen && !isProjectModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (isExportModalOpen && !isExportingWav) {
+        event.preventDefault();
+        setIsExportModalOpen(false);
+      } else if (isProjectModalOpen) {
+        event.preventDefault();
+        setIsProjectModalOpen(false);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isExportModalOpen, isExportingWav, isProjectModalOpen]);
+
+  const startEditingStudioName = () => {
+    setStudioNameDraft(isCustomStudioName(songTitle) ? songTitle : "");
+    setIsEditingStudioName(true);
+    window.requestAnimationFrame(() => {
+      studioNameInputRef.current?.focus();
+      studioNameInputRef.current?.select();
+    });
+  };
+
+  const commitStudioNameDraft = () => {
+    renameSong(studioNameDraft);
+    setIsEditingStudioName(false);
+  };
+
   const buildCurrentSnapshot = useCallback((): RoomSnapshot => {
     const storeState = useJamStore.getState();
     return {
       roomId,
+      songTitle: storeState.songTitle,
+      studioName: storeState.songTitle,
       channels: storeState.channels,
       patterns: storeState.patterns,
       songClips: storeState.songClips,
@@ -149,8 +206,56 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const handleSaveLoadClick = () => {
     setStatusMessage(null);
     setErrorMessage(null);
+    if (!projectName.trim() && isCustomStudioName(songTitle)) {
+      setProjectName(songTitle);
+    }
+    setJsonFilenameDraft(sanitizeExportFilename(songTitle, roomId));
     setIsProjectModalOpen(true);
     void fetchProjects();
+  };
+
+  const handleExportJson = () => {
+    const snapshot = buildCurrentSnapshot();
+    const filename = resolveExportFilename({
+      customName: jsonFilenameDraft,
+      studioName: snapshot.studioName ?? snapshot.songTitle,
+      roomId,
+      extension: "json",
+    });
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: "application/json",
+    });
+    const downloadUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = downloadUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1_000);
+    setStatusMessage(`Exported ${filename}.`);
+    setErrorMessage(null);
+  };
+
+  const handleImportJsonFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      stopTransportPlayback();
+      const text = await file.text();
+      const parsed = JSON.parse(text) as RoomSnapshot;
+      if (!parsed || typeof parsed !== "object" || !parsed.patterns) {
+        throw new Error("Invalid Prism session JSON file.");
+      }
+      const normalized = normalizeRoomSnapshot({ ...parsed, roomId });
+      useJamStore.getState().loadProjectSnapshot(normalized);
+      setStatusMessage(`Imported "${file.name}".`);
+      setErrorMessage(null);
+      setIsProjectModalOpen(false);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to import .json session.");
+    }
   };
 
   const handleSaveProject = async (e: React.FormEvent) => {
@@ -258,9 +363,14 @@ export function TransportBar({ roomId }: { roomId: string }) {
 
   const handleExportWavClick = () => {
     setExportScope(playbackMode === "song" ? "song" : "pattern");
+    setWavFilenameDraft(sanitizeExportFilename(songTitle, roomId));
     setExportError(null);
     setExportSuccess(null);
     setIsExportModalOpen(true);
+    window.requestAnimationFrame(() => {
+      wavFilenameInputRef.current?.focus();
+      wavFilenameInputRef.current?.select();
+    });
   };
 
   const handleConfirmExportWav = async () => {
@@ -281,8 +391,12 @@ export function TransportBar({ roomId }: { roomId: string }) {
         clips: useJamStore.getState().boothClips,
         buffers: getAllBoothBuffers(),
       });
-      const safeRoom = sanitizeFilenameSegment(roomId);
-      const filename = `prismdaw-${safeRoom}-${exportScope}-${Math.round(bpm)}bpm-${exportBitDepth}bit.wav`;
+      const filename = resolveExportFilename({
+        customName: wavFilenameDraft,
+        studioName: snapshot.studioName ?? snapshot.songTitle,
+        roomId,
+        extension: "wav",
+      });
 
       const downloadUrl = URL.createObjectURL(wavBlob);
       const anchor = document.createElement("a");
@@ -338,9 +452,67 @@ export function TransportBar({ roomId }: { roomId: string }) {
               >
                 <PrismLogo size="sm" />
               </Link>
-              <span className="max-w-[110px] truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] sm:max-w-none">
+              <span className="max-w-[92px] truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)] sm:max-w-none">
                 {roomId}
               </span>
+
+              {/* Inline Editable Studio Name */}
+              {isEditingStudioName ? (
+                <input
+                  ref={studioNameInputRef}
+                  type="text"
+                  value={studioNameDraft}
+                  maxLength={STUDIO_NAME_MAX_LENGTH}
+                  aria-label="Edit studio name"
+                  placeholder="Untitled Studio"
+                  onChange={(e) => setStudioNameDraft(e.target.value)}
+                  onBlur={commitStudioNameDraft}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitStudioNameDraft();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setIsEditingStudioName(false);
+                    }
+                  }}
+                  className="w-[132px] rounded-md border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:w-[180px]"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={startEditingStudioName}
+                  title={
+                    isCustomStudioName(songTitle)
+                      ? `${songTitle} — Click to rename studio`
+                      : "Click to name this studio"
+                  }
+                  className="group inline-flex max-w-[120px] items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 text-left text-xs font-medium transition hover:border-[var(--border-subtle)] hover:bg-[var(--bg-control)] sm:max-w-[180px]"
+                >
+                  <span
+                    className={`truncate ${
+                      isCustomStudioName(songTitle)
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {isCustomStudioName(songTitle) ? songTitle : "Untitled Studio"}
+                  </span>
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-60 transition group-hover:text-[var(--accent-primary)] group-hover:opacity-100"
+                    aria-hidden="true"
+                  >
+                    <path d="M11.333 2.667a1.414 1.414 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 7.833-7.833Z" />
+                  </svg>
+                </button>
+              )}
             </div>
 
             {/* Hardware Transport Cluster: Play/Pause, Stop, Loop */}
@@ -573,7 +745,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
               <span>Help</span>
             </button>
 
-            <ThemeSelect />
+            <ThemePicker />
           </div>
         </div>
 
@@ -609,9 +781,13 @@ export function TransportBar({ roomId }: { roomId: string }) {
           role="dialog"
           aria-modal="true"
           aria-label="Save or Load Project"
+          onClick={() => setIsProjectModalOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
               <div>
                 <h2 className="text-sm font-bold">Saved Projects in This Studio</h2>
@@ -645,6 +821,62 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 {isSavingProject ? "Saving..." : "Save Snapshot"}
               </button>
             </form>
+
+            {/* Local .json File Export / Import */}
+            <div className="mt-3 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="json-export-filename"
+                  className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase"
+                >
+                  Local JSON Export Filename
+                </label>
+                <button
+                  type="button"
+                  onClick={() => jsonFileInputRef.current?.click()}
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  Import .json
+                </button>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="flex min-w-0 flex-1 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-primary)]">
+                  <input
+                    id="json-export-filename"
+                    type="text"
+                    value={jsonFilenameDraft}
+                    maxLength={64}
+                    placeholder={sanitizeExportFilename(songTitle, roomId)}
+                    onChange={(e) => setJsonFilenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleExportJson();
+                      }
+                    }}
+                    className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                  <span className="flex shrink-0 items-center border-l border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[11px] text-[var(--text-muted)] select-none">
+                    .json
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                >
+                  Export .json
+                </button>
+              </div>
+              <input
+                ref={jsonFileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleImportJsonFile(e)}
+                className="hidden"
+              />
+            </div>
 
             {statusMessage ? (
               <p className="mt-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
@@ -716,9 +948,15 @@ export function TransportBar({ roomId }: { roomId: string }) {
           role="dialog"
           aria-modal="true"
           aria-label="Export Audio as WAV"
+          onClick={() => {
+            if (!isExportingWav) setIsExportModalOpen(false);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
               <div>
                 <h2 className="text-sm font-bold">Export Audio (.wav)</h2>
@@ -737,6 +975,38 @@ export function TransportBar({ roomId }: { roomId: string }) {
             </div>
 
             <div className="mt-4 space-y-3 text-xs">
+              <div>
+                <label
+                  htmlFor="wav-export-filename"
+                  className="mb-1.5 block text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase"
+                >
+                  File Name
+                </label>
+                <div className="flex overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] focus-within:border-[var(--accent-primary)]">
+                  <input
+                    id="wav-export-filename"
+                    ref={wavFilenameInputRef}
+                    type="text"
+                    value={wavFilenameDraft}
+                    disabled={isExportingWav}
+                    maxLength={64}
+                    placeholder={sanitizeExportFilename(songTitle, roomId)}
+                    onChange={(e) => setWavFilenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleConfirmExportWav();
+                      }
+                    }}
+                    className="min-w-0 flex-1 bg-transparent px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="flex shrink-0 items-center border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] text-[var(--text-muted)] select-none">
+                    .wav
+                  </span>
+                </div>
+              </div>
+
               <div>
                 <span className="mb-1.5 block text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                   Export Scope
