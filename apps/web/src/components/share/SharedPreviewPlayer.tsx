@@ -8,9 +8,12 @@ import {
   PIANO_ROLL_MIN_STEP_SIZE,
   resolveChannelPatternVolume,
   resolvePatternChannels,
+  sanitizeExportFilename,
+  sharedPreviewToRoomSnapshot,
 } from "@prismdaw/shared";
 import type { Channel, Pattern, SharedPreviewSnapshot } from "@prismdaw/shared";
 import { AudioAnalyser } from "@/audio/analyser";
+import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { LookaheadScheduler, secondsPerSixteenth } from "@/audio/scheduler";
 import { midiToFrequency, SynthEngine } from "@/audio/synthEngine";
 import { PrismLogo } from "@/components/PrismLogo";
@@ -148,6 +151,10 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
   const [soloPatternId, setSoloPatternId] = useState<string | null>(
     hasSongClips ? null : (patternList[0]?.id ?? null),
   );
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Refs synced for the LookaheadScheduler callback
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -173,6 +180,79 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isExportingWav) {
+        event.preventDefault();
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || !exportMenuRef.current) return;
+      if (!exportMenuRef.current.contains(target) && !isExportingWav) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [isExportMenuOpen, isExportingWav]);
+
+  const exportBaseFilename = sanitizeExportFilename(
+    snapshot.studioName,
+    `prism-preview-${snapshot.id}`,
+  );
+
+  const handleDownloadWav = async () => {
+    if (isExportingWav) return;
+    setIsExportingWav(true);
+    setExportError(null);
+    try {
+      const roomSnapshot = sharedPreviewToRoomSnapshot(snapshot);
+      const wavBlob = await renderProjectToWav(roomSnapshot, {
+        scope: hasSongClips ? "song" : "pattern",
+        sampleRate: 48000,
+        bitDepth: 24,
+      });
+      const filename = `${exportBaseFilename}.wav`;
+      const url = URL.createObjectURL(wavBlob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      setIsExportMenuOpen(false);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Failed to render .wav file.");
+    } finally {
+      setIsExportingWav(false);
+    }
+  };
+
+  const handleDownloadJson = () => {
+    const roomSnapshot = sharedPreviewToRoomSnapshot(snapshot);
+    const filename = `${exportBaseFilename}.json`;
+    const blob = new Blob([JSON.stringify(roomSnapshot, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    setIsExportMenuOpen(false);
+  };
 
   // Apply the shared snapshot's saved theme while viewing this preview
   useEffect(() => {
@@ -940,23 +1020,98 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
             </span>
           </div>
 
-          {/* Master Volume Slider */}
-          <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-            <span className="font-mono text-[10px] font-semibold uppercase">Vol</span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              aria-label="Master volume"
-              value={masterVolume}
-              onChange={(e) => setMasterVolume(Number(e.target.value))}
-              className="daw-range h-1.5 w-24"
-            />
-            <span className="w-8 text-right font-mono text-[10px]">
-              {Math.round(masterVolume * 100)}%
-            </span>
-          </label>
+          {/* Master Volume Slider + Conditional Export Popover */}
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span className="font-mono text-[10px] font-semibold uppercase">Vol</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                aria-label="Master volume"
+                value={masterVolume}
+                onChange={(e) => setMasterVolume(Number(e.target.value))}
+                className="daw-range h-1.5 w-24"
+              />
+              <span className="w-8 text-right font-mono text-[10px]">
+                {Math.round(masterVolume * 100)}%
+              </span>
+            </label>
+
+            {snapshot.allowExport ? (
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={isExportingWav}
+                  aria-haspopup="menu"
+                  aria-expanded={isExportMenuOpen}
+                  onClick={() => {
+                    setExportError(null);
+                    setIsExportMenuOpen((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] transition hover:border-[var(--accent-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 2.5v7.5" />
+                    <path d="m4.75 7.25 3.25 3.25 3.25-3.25" />
+                    <path d="M2.5 13h11" />
+                  </svg>
+                  <span>{isExportingWav ? "Rendering..." : "Export"}</span>
+                </button>
+
+                {isExportMenuOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="Export shared preview"
+                    className="absolute top-full right-0 z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isExportingWav}
+                      onClick={() => void handleDownloadWav()}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+                    >
+                      <span>{isExportingWav ? "Rendering..." : "Download .wav"}</span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        24-bit · 48kHz
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isExportingWav}
+                      onClick={handleDownloadJson}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
+                    >
+                      <span>Download .json</span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        Session
+                      </span>
+                    </button>
+                    {exportError ? (
+                      <p
+                        role="alert"
+                        className="mt-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[10px] text-rose-300"
+                      >
+                        {exportError}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </section>
 
         {/* 4. Patterns Strip */}

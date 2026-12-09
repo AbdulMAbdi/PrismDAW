@@ -79,8 +79,8 @@ export function TransportBar({ roomId }: { roomId: string }) {
   // WAV Export modal state
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportScope, setExportScope] = useState<WavExportOptions["scope"]>("pattern");
-  const [exportSampleRate, setExportSampleRate] = useState<WavExportOptions["sampleRate"]>(44100);
-  const [exportBitDepth, setExportBitDepth] = useState<WavBitDepth>(16);
+  const [exportSampleRate, setExportSampleRate] = useState<WavExportOptions["sampleRate"]>(48000);
+  const [exportBitDepth, setExportBitDepth] = useState<WavBitDepth>(24);
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);

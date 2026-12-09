@@ -78,11 +78,18 @@ export async function saveSharedPreview(snapshot: SharedPreviewSnapshot): Promis
   }
 }
 
+function normalizeLoadedSnapshot(snapshot: SharedPreviewSnapshot): SharedPreviewSnapshot {
+  return {
+    ...snapshot,
+    allowExport: Boolean(snapshot.allowExport),
+  };
+}
+
 export async function getSharedPreview(id: string): Promise<SharedPreviewSnapshot | null> {
   if (!isValidShareId(id)) return null;
 
   const cached = getMemoryStore().get(id);
-  if (cached) return cached;
+  if (cached) return normalizeLoadedSnapshot(cached);
 
   if (process.env.DATABASE_URL?.trim()) {
     try {
@@ -95,8 +102,9 @@ export async function getSharedPreview(id: string): Promise<SharedPreviewSnapsho
         .limit(1);
       const found = rows[0]?.snapshot ?? null;
       if (found) {
-        getMemoryStore().set(id, found);
-        return found;
+        const normalized = normalizeLoadedSnapshot(found);
+        getMemoryStore().set(id, normalized);
+        return normalized;
       }
     } catch (err) {
       console.warn("[shareStorage] Postgres read failed; checking local fallback:", err);
@@ -107,8 +115,9 @@ export async function getSharedPreview(id: string): Promise<SharedPreviewSnapsho
     const raw = await readFile(getLocalSharePath(id), "utf8");
     const parsed = JSON.parse(raw) as SharedPreviewSnapshot;
     if (parsed && typeof parsed === "object" && parsed.id === id) {
-      getMemoryStore().set(id, parsed);
-      return parsed;
+      const normalized = normalizeLoadedSnapshot(parsed);
+      getMemoryStore().set(id, normalized);
+      return normalized;
     }
   } catch {
     // Not found on local disk

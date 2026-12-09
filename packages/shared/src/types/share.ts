@@ -16,6 +16,8 @@ export interface SharedPreviewSnapshot {
   shaderUniforms: ShaderUniforms;
   /** Populated ONLY when the creator explicitly enables "Include live studio invite link". */
   studioInviteUrl?: string;
+  /** When true, listeners on /share/[id] may download .wav and .json exports. Defaults to false. */
+  allowExport?: boolean;
 }
 
 export interface CreateSharedPreviewRequest {
@@ -28,6 +30,7 @@ export interface CreateSharedPreviewRequest {
   shaderUniforms?: Partial<ShaderUniforms>;
   includeStudioInvite?: boolean;
   studioInviteUrl?: string;
+  allowExport?: boolean;
 }
 
 export interface CreateSharedPreviewResponse {

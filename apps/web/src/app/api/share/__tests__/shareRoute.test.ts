@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   createDefaultPatterns,
+  createDefaultShaderUniforms,
+  sanitizeExportFilename,
   sanitizeSharedPreviewInput,
   SHARED_PREVIEW_DEFAULT_TITLE,
   SHARED_PREVIEW_MAX_BYTES,
+  sharedPreviewToRoomSnapshot,
+  type SharedPreviewSnapshot,
 } from "@prismdaw/shared";
 import { POST as createShare } from "@/app/api/share/route";
 import { GET as getShare } from "@/app/api/share/[id]/route";
+import { getSharedPreview, saveSharedPreview } from "@/lib/shareStorage";
 
 describe("shared preview sanitization and /api/share endpoints", () => {
   it("strips Minimal Booth clips and omits studioInviteUrl unless explicitly enabled", () => {
@@ -168,5 +173,82 @@ describe("shared preview sanitization and /api/share endpoints", () => {
       params: Promise.resolve({ id: "doesnotexist" }),
     });
     expect(missingRes.status).toBe(404);
+  });
+
+  it("defaults allowExport to false on creation and legacy loads, persists true when opted in, and builds clean export filenames", async () => {
+    const patterns = createDefaultPatterns();
+
+    // Creation with allowExport omitted -> false
+    const defaultSanitized = sanitizeSharedPreviewInput(
+      {
+        studioName: "Untitled Studio",
+        creatorName: "Producer",
+        theme: "obsidian",
+        bpm: 120,
+        patterns,
+        songGrid: [],
+      },
+      "legacy1234",
+    );
+    expect(defaultSanitized.ok).toBe(true);
+    if (defaultSanitized.ok) {
+      expect(defaultSanitized.snapshot.allowExport).toBe(false);
+    }
+
+    // Legacy stored snapshot missing allowExport field -> defaults to false on load
+    const legacySnapshot: SharedPreviewSnapshot = {
+      id: "legacy9876",
+      createdAt: "2026-12-08T00:00:00.000Z",
+      studioName: "Old Beat",
+      creatorName: "Producer",
+      theme: "analog",
+      bpm: 118,
+      patterns,
+      songGrid: [],
+      totalBars: 1,
+      shaderUniforms: createDefaultShaderUniforms(),
+    };
+    await saveSharedPreview(legacySnapshot);
+    const loadedLegacy = await getSharedPreview("legacy9876");
+    expect(loadedLegacy?.allowExport).toBe(false);
+
+    // Creation with allowExport: true -> persisted & returned as true
+    const createRes = await createShare(
+      new Request("http://localhost:3000/api/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studioName: "Sunset Tape v2",
+          creatorName: "Producer",
+          theme: "analog",
+          bpm: 126,
+          patterns,
+          songGrid: [],
+          allowExport: true,
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      id: string;
+      snapshot: SharedPreviewSnapshot;
+    };
+    expect(created.snapshot.allowExport).toBe(true);
+
+    // Export filenames & RoomSnapshot conversion for .wav / .json
+    const customBase = sanitizeExportFilename(
+      created.snapshot.studioName,
+      `prism-preview-${created.id}`,
+    );
+    expect(`${customBase}.wav`).toBe("sunset-tape-v2.wav");
+    expect(`${customBase}.json`).toBe("sunset-tape-v2.json");
+
+    const unnamedBase = sanitizeExportFilename("Untitled Studio", `prism-preview-${created.id}`);
+    expect(`${unnamedBase}.wav`).toBe(`prism-preview-${created.id}.wav`);
+
+    const roomSnap = sharedPreviewToRoomSnapshot(created.snapshot);
+    expect(roomSnap.songTitle).toBe("Sunset Tape v2");
+    expect(roomSnap.transport.bpm).toBe(126);
+    expect(Object.keys(roomSnap.patterns)).toContain("pat-1");
   });
 });

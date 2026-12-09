@@ -22,6 +22,7 @@ export function SharePreviewModal({ isOpen, roomId, onClose }: SharePreviewModal
   const bpm = useJamStore((s) => s.transport.bpm);
 
   const [includeStudioInvite, setIncludeStudioInvite] = useState(false);
+  const [allowExport, setAllowExport] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -68,6 +69,7 @@ export function SharePreviewModal({ isOpen, roomId, onClose }: SharePreviewModal
         songGrid: state.songClips.filter((clip) => clip.kind !== "booth"),
         shaderUniforms: state.shaderUniforms,
         includeStudioInvite,
+        allowExport,
         ...(includeStudioInvite
           ? { studioInviteUrl: `/studio/${encodeURIComponent(roomId)}` }
           : {}),
@@ -179,6 +181,30 @@ export function SharePreviewModal({ isOpen, roomId, onClose }: SharePreviewModal
               disabled={isCreating}
               onChange={(e) => {
                 setIncludeStudioInvite(e.target.checked);
+                setCreatedUrl(null);
+                setCopied(false);
+              }}
+              style={{ accentColor: "var(--accent-primary)" }}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer"
+            />
+          </label>
+
+          {/* Allow Listeners to Export Toggle (OFF by default) */}
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3.5 py-2.5 transition hover:border-[var(--border-strong)]">
+            <div className="min-w-0">
+              <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                Allow listeners to export
+              </span>
+              <span className="mt-0.5 block text-[11px] text-[var(--text-muted)]">
+                Adds a download button (.wav / .json) on the preview page.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={allowExport}
+              disabled={isCreating}
+              onChange={(e) => {
+                setAllowExport(e.target.checked);
                 setCreatedUrl(null);
                 setCopied(false);
               }}

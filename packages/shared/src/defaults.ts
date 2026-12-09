@@ -954,8 +954,41 @@ export function sanitizeSharedPreviewInput(
         songGrid,
         totalBars,
         shaderUniforms,
+        allowExport: Boolean(input.allowExport),
         ...(studioInviteUrl ? { studioInviteUrl } : {}),
     };
 
     return { ok: true, snapshot };
+}
+
+/**
+ * Converts a SharedPreviewSnapshot into a standard Prism RoomSnapshot suitable
+ * for OfflineAudioContext .wav rendering and .json session re-import.
+ */
+export function sharedPreviewToRoomSnapshot(snapshot: SharedPreviewSnapshot): RoomSnapshot {
+    const firstPattern = Object.values(snapshot.patterns)[0];
+    const activePatternId = firstPattern?.id ?? null;
+    const channels = firstPattern
+        ? cloneChannelMap(resolvePatternChannels(firstPattern))
+        : createDefaultChannels();
+
+    return normalizeRoomSnapshot({
+        roomId: `prism-preview-${snapshot.id}`,
+        songTitle: snapshot.studioName,
+        studioName: snapshot.studioName,
+        hostUserId: null,
+        channels,
+        patterns: snapshot.patterns,
+        songClips: snapshot.songGrid,
+        transport: {
+            ...createDefaultTransport(),
+            bpm: snapshot.bpm,
+            mode: snapshot.songGrid.length > 0 ? "song" : "pattern",
+            playbackMode: snapshot.songGrid.length > 0 ? "song" : "pattern",
+            activePatternId,
+        },
+        shaderUniforms: snapshot.shaderUniforms,
+        presence: [],
+        chatMessages: [],
+    });
 }
