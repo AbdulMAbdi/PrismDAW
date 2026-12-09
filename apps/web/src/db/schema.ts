@@ -9,7 +9,13 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { Channel, RoomSnapshot, ShaderUniforms, Step } from "@prismdaw/shared";
+import type {
+  Channel,
+  RoomSnapshot,
+  ShaderUniforms,
+  SharedPreviewSnapshot,
+  Step,
+} from "@prismdaw/shared";
 
 export const roomRoleEnum = pgEnum("room_role", ["HOST", "PERFORMER", "SPECTATOR"]);
 
@@ -113,4 +119,14 @@ export const savedProjects = pgTable(
   (table) => [
     index("saved_projects_room_id_updated_at_idx").on(table.roomId, table.updatedAt.desc()),
   ],
+);
+
+export const sharedPreviews = pgTable(
+  "shared_previews",
+  {
+    id: text("id").primaryKey(),
+    snapshot: jsonb("snapshot").$type<SharedPreviewSnapshot>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("shared_previews_created_at_idx").on(table.createdAt.desc())],
 );

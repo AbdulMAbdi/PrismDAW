@@ -13,6 +13,7 @@ import { getAllBoothBuffers } from "@/audio/boothCapture";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
+import { SharePreviewModal } from "@/components/daw/SharePreviewModal";
 import { StudioHelpModal } from "@/components/daw/StudioHelpModal";
 import { ThemePicker } from "@/components/daw/ThemePicker";
 import { resolveExportFilename } from "@/lib/exportFilename";
@@ -88,6 +89,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const wavFilenameInputRef = useRef<HTMLInputElement | null>(null);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   useEffect(() => {
     setTransportBpm(bpm);
@@ -731,6 +733,15 @@ export function TransportBar({ roomId }: { roomId: string }) {
 
             <button
               type="button"
+              onClick={() => setIsShareModalOpen(true)}
+              title="Create a read-only playable preview link"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-secondary)] transition hover:border-[var(--accent-secondary)]"
+            >
+              Share
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsHelpModalOpen(true)}
               aria-label="Open Prism Studio Help"
               title="Controls, shortcuts & workflow guide"
@@ -772,6 +783,12 @@ export function TransportBar({ roomId }: { roomId: string }) {
       <FeedbackModal
         isOpen={isFeedbackModalOpen}
         onClose={() => setIsFeedbackModalOpen(false)}
+      />
+
+      <SharePreviewModal
+        isOpen={isShareModalOpen}
+        roomId={roomId}
+        onClose={() => setIsShareModalOpen(false)}
       />
 
       {/* Save / Load Project Modal */}

@@ -9,6 +9,12 @@ import type {
 } from "./types/daw";
 import type { RoomSnapshot } from "./types/realtime";
 import type { ShaderUniforms } from "./types/shader";
+import {
+    SHARED_PREVIEW_DEFAULT_TITLE,
+    type CreateSharedPreviewRequest,
+    type SharedPreviewSnapshot,
+    type SharedPreviewThemeId,
+} from "./types/share";
 
 export const DEFAULT_SONG_TITLE = "Untitled Session";
 export const DEFAULT_CHANNEL_VOLUME = 0.75;
@@ -810,4 +816,146 @@ export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
         channels: topLevelChannels,
         patterns: normalizedPatterns,
     };
+}
+
+const VALID_SHARE_THEMES = new Set<SharedPreviewThemeId>([
+    "obsidian",
+    "daylight",
+    "analog",
+    "midnight",
+]);
+
+const SAFE_STUDIO_INVITE_PATH_PATTERN = /^\/studio\/[a-zA-Z0-9_-]{1,64}(?:\?role=(?:performer|spectator))?$/;
+const SAFE_STUDIO_INVITE_ORIGIN_PATTERN = /^https?:\/\/[^/\s]+(\/studio\/[a-zA-Z0-9_-]{1,64}(?:\?role=(?:performer|spectator))?)$/;
+
+export function sanitizeStudioInviteUrl(raw: unknown): string | undefined {
+    if (typeof raw !== "string") return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (SAFE_STUDIO_INVITE_PATH_PATTERN.test(trimmed)) {
+        return trimmed;
+    }
+    const originMatch = SAFE_STUDIO_INVITE_ORIGIN_PATTERN.exec(trimmed);
+    if (originMatch?.[1] && SAFE_STUDIO_INVITE_PATH_PATTERN.test(originMatch[1])) {
+        return originMatch[1];
+    }
+    return undefined;
+}
+
+export type SanitizeSharedPreviewResult =
+    | { ok: true; snapshot: SharedPreviewSnapshot }
+    | { ok: false; error: string };
+
+export function sanitizeSharedPreviewInput(
+    rawInput: unknown,
+    id: string,
+    createdAt = new Date().toISOString(),
+): SanitizeSharedPreviewResult {
+    if (!rawInput || typeof rawInput !== "object") {
+        return { ok: false, error: "Invalid preview payload." };
+    }
+
+    const input = rawInput as Partial<CreateSharedPreviewRequest>;
+    if (!input.patterns || typeof input.patterns !== "object" || Object.keys(input.patterns).length === 0) {
+        return { ok: false, error: "At least one pattern is required to create a preview." };
+    }
+
+    const rawBpm = typeof input.bpm === "number" && Number.isFinite(input.bpm) ? input.bpm : 124;
+    const bpm = Math.max(40, Math.min(240, Math.round(rawBpm)));
+
+    const defaultShader = createDefaultShaderUniforms();
+    const shaderUniforms: ShaderUniforms = {
+        ...defaultShader,
+        ...(input.shaderUniforms && typeof input.shaderUniforms === "object"
+            ? input.shaderUniforms
+            : {}),
+    };
+
+    // Normalize patterns & per-pattern channels through normalizeRoomSnapshot
+    const tempNormalized = normalizeRoomSnapshot({
+        roomId: `share-${id}`,
+        songTitle: input.studioName,
+        channels: {},
+        patterns: input.patterns,
+        songClips: [],
+        transport: {
+            ...createDefaultTransport(),
+            bpm,
+            activePatternId: Object.keys(input.patterns)[0] ?? null,
+        },
+        shaderUniforms,
+        presence: [],
+        chatMessages: [],
+    });
+
+    // Strip any Minimal Booth clips and keep only valid pattern clips
+    const rawGrid = Array.isArray(input.songGrid) ? input.songGrid : [];
+    const songGrid: SongClip[] = [];
+    for (const clip of rawGrid) {
+        if (!clip || typeof clip !== "object") continue;
+        if (clip.kind === "booth" || !clip.patternId) continue;
+        if (!tempNormalized.patterns[clip.patternId]) continue;
+
+        const startBar =
+            typeof clip.startBar === "number" && Number.isFinite(clip.startBar)
+                ? Math.max(0, Math.floor(clip.startBar))
+                : 0;
+        const lengthBars =
+            typeof clip.lengthBars === "number" && Number.isFinite(clip.lengthBars)
+                ? Math.max(1, Math.min(64, Math.floor(clip.lengthBars)))
+                : 1;
+        const trackIndex =
+            typeof clip.trackIndex === "number" && Number.isFinite(clip.trackIndex)
+                ? Math.max(0, Math.min(15, Math.floor(clip.trackIndex)))
+                : 0;
+
+        songGrid.push({
+            id: typeof clip.id === "string" && clip.id.trim() ? clip.id.trim() : `clip-${songGrid.length + 1}`,
+            kind: "pattern",
+            patternId: clip.patternId,
+            trackIndex,
+            startBar,
+            lengthBars,
+        });
+    }
+
+    const firstPattern = Object.values(tempNormalized.patterns)[0];
+    const fallbackBars = Math.max(1, Math.ceil((firstPattern?.lengthSteps ?? 16) / 16));
+    const totalBars =
+        songGrid.length > 0
+            ? Math.max(...songGrid.map((c) => c.startBar + c.lengthBars))
+            : fallbackBars;
+
+    const studioName = isCustomStudioName(input.studioName)
+        ? sanitizeStudioName(input.studioName)
+        : SHARED_PREVIEW_DEFAULT_TITLE;
+
+    const validatedCreator = validateProducerName(input.creatorName);
+    const creatorName = validatedCreator.valid ? validatedCreator.value : "Producer";
+
+    const rawTheme = typeof input.theme === "string" ? input.theme.trim().toLowerCase() : "";
+    const theme: SharedPreviewThemeId = VALID_SHARE_THEMES.has(rawTheme as SharedPreviewThemeId)
+        ? (rawTheme as SharedPreviewThemeId)
+        : "obsidian";
+
+    const studioInviteUrl =
+        input.includeStudioInvite === true
+            ? sanitizeStudioInviteUrl(input.studioInviteUrl)
+            : undefined;
+
+    const snapshot: SharedPreviewSnapshot = {
+        id,
+        createdAt,
+        studioName,
+        creatorName,
+        theme,
+        bpm,
+        patterns: tempNormalized.patterns,
+        songGrid,
+        totalBars,
+        shaderUniforms,
+        ...(studioInviteUrl ? { studioInviteUrl } : {}),
+    };
+
+    return { ok: true, snapshot };
 }
