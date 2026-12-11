@@ -364,6 +364,60 @@ export class SampledInstrumentEngine {
   }
 
   /**
+   * Starts a polyphonic live-held sampled note (sustaining until `release()` is called).
+   * Returns a release handle or `null` if the sample is still loading.
+   */
+  startLiveNote(
+    instrumentId: string,
+    destination: AudioNode,
+    time: number,
+    midi: number,
+    velocity = 0.85,
+    reverbSend = 0,
+  ): { release: () => void } | null {
+    const safeVel = Number.isFinite(velocity) ? Math.max(0, Math.min(1, velocity)) : 0.85;
+    if (safeVel <= 0) return null;
+
+    const entry = this.getOrCreateEntry(instrumentId, destination);
+    if (!entry || entry.status !== "ready" || entry.disposed) {
+      return null;
+    }
+
+    const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
+    const safeMidi = Number.isFinite(midi) ? Math.max(21, Math.min(108, Math.round(midi))) : 60;
+    const midiVelocity = Math.max(1, Math.min(127, Math.round(safeVel * 112)));
+
+    this.applyReverbSend(entry, reverbSend, safeTime);
+
+    try {
+      const handle = entry.instance.start({
+        note: safeMidi,
+        time: safeTime,
+        velocity: midiVelocity,
+      }) as { stop?: (t?: number) => void } | ((t?: number) => void) | undefined;
+
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          try {
+            if (typeof handle === "function") {
+              handle(this.ctx.currentTime);
+            } else if (handle && typeof handle.stop === "function") {
+              handle.stop(this.ctx.currentTime);
+            }
+          } catch {
+            // Ignore already-stopped handles
+          }
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Schedules a sampled percussion one-shot hit (e.g., TR-808 kick/snare/hat/clap).
    */
   triggerDrumHit(

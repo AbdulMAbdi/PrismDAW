@@ -308,7 +308,40 @@ export interface JamStoreState {
   localUserId: string;
   lastAppliedSeq: number;
   selectedPianoChannelId: string;
+  selectedLiveChannelId: string;
+  pianoRollSnapStep: number;
+  qwertyKeysEnabled: boolean;
+  qwertyOctave: number;
+  isNoteRecArmed: boolean;
+  metronomeEnabled: boolean;
+  countInEnabled: boolean;
+  countInBeat: number | null;
+  activeLiveMidiNotes: number[];
+  inProgressRecordedNotes: Array<{ midi: number; startStep: number; velocity: number }>;
   lastNoteDurationSteps: number;
+  setSelectedLiveChannelId: (channelId: string) => void;
+  setPianoRollSnapStep: (snapStep: number) => void;
+  toggleQwertyKeys: () => void;
+  setQwertyOctave: (octave: number) => void;
+  toggleNoteRecArmed: () => void;
+  toggleMetronome: () => void;
+  toggleCountIn: () => void;
+  setCountInBeat: (beat: number | null) => void;
+  setLiveVisualState: (
+    heldNotes: number[],
+    inProgress: Array<{ midi: number; startStep: number; velocity: number }>,
+  ) => void;
+  commitRecordedPercussionStep: (
+    patternId: string,
+    channelId: string,
+    stepIndex: number,
+    velocity: number,
+  ) => void;
+  commitRecordedPianoNote: (
+    patternId: string,
+    channelId: string,
+    note: Omit<PianoNote, "id">,
+  ) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
   setActiveRoomId: (roomId: string | null) => void;
   setLocalUserId: (userId: string) => void;
@@ -411,7 +444,90 @@ export const useJamStore = create<JamStoreState>((set) => ({
   localUserId: "",
   lastAppliedSeq: 0,
   selectedPianoChannelId: "piano",
+  selectedLiveChannelId: "piano",
+  pianoRollSnapStep: 1,
+  qwertyKeysEnabled: false,
+  qwertyOctave: 3,
+  isNoteRecArmed: false,
+  metronomeEnabled: false,
+  countInEnabled: true,
+  countInBeat: null,
+  activeLiveMidiNotes: [],
+  inProgressRecordedNotes: [],
   lastNoteDurationSteps: 2,
+
+  setSelectedLiveChannelId: (selectedLiveChannelId) => set({ selectedLiveChannelId }),
+  setPianoRollSnapStep: (pianoRollSnapStep) => set({ pianoRollSnapStep }),
+  toggleQwertyKeys: () => set((state) => ({ qwertyKeysEnabled: !state.qwertyKeysEnabled })),
+  setQwertyOctave: (octave) =>
+    set({
+      qwertyOctave: Math.max(2, Math.min(6, Math.round(Number.isFinite(octave) ? octave : 3))),
+    }),
+  toggleNoteRecArmed: () => set((state) => ({ isNoteRecArmed: !state.isNoteRecArmed })),
+  toggleMetronome: () => set((state) => ({ metronomeEnabled: !state.metronomeEnabled })),
+  toggleCountIn: () => set((state) => ({ countInEnabled: !state.countInEnabled })),
+  setCountInBeat: (countInBeat) => set({ countInBeat }),
+  setLiveVisualState: (activeLiveMidiNotes, inProgressRecordedNotes) =>
+    set({ activeLiveMidiNotes, inProgressRecordedNotes }),
+
+  commitRecordedPercussionStep: (patternId, channelId, stepIndex, velocity) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const pattern = state.patterns[patternId];
+      if (!pattern) return state;
+
+      const channelSteps = pattern.stepsByChannel[channelId];
+      if (!channelSteps || stepIndex < 0 || stepIndex >= channelSteps.length) {
+        return state;
+      }
+
+      const safeVel = clampFinite(velocity, 0.05, 1, 0.85);
+      const updatedSteps = channelSteps.map((step, idx) =>
+        idx === stepIndex ? { ...step, active: true, velocity: safeVel } : step,
+      );
+
+      emitClientMessage({
+        type: "PATTERN_STEP_TOGGLE",
+        patternId,
+        channelId,
+        stepIndex,
+        active: true,
+        velocity: safeVel,
+      });
+
+      return {
+        patterns: {
+          ...state.patterns,
+          [patternId]: {
+            ...pattern,
+            stepsByChannel: {
+              ...pattern.stepsByChannel,
+              [channelId]: updatedSteps,
+            },
+          },
+        },
+      };
+    }),
+
+  commitRecordedPianoNote: (patternId, channelId, note) => {
+    const state = useJamStore.getState();
+    const pattern = state.patterns[patternId];
+    if (!pattern) return;
+    const timing = normalizePianoNoteTiming(note.startStep, note.durationSteps, pattern.lengthSteps);
+    const clampedMidi = clampPianoMidi(note.midi);
+    const existingNotes = pattern.notesByChannel[channelId] ?? [];
+    // Deduplicate: replace existing note at the exact same (startStep, midi) instead of stacking
+    const duplicate = existingNotes.find(
+      (n) => n.midi === clampedMidi && Math.abs(n.startStep - timing.startStep) < 0.002,
+    );
+    state.upsertPianoNote(patternId, channelId, {
+      ...note,
+      id: duplicate?.id,
+      midi: clampedMidi,
+      startStep: timing.startStep,
+      durationSteps: timing.durationSteps,
+    });
+  },
 
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
   setActiveRoomId: (activeRoomId) => set({ activeRoomId }),
@@ -987,7 +1103,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         : undefined;
       const activeChannels = resolvePatternChannels(activePattern, state.channels);
       if (!activeChannels[channelId]) return state;
-      return { selectedPianoChannelId: channelId };
+      return { selectedPianoChannelId: channelId, selectedLiveChannelId: channelId };
     }),
 
   upsertPianoNote: (patternId, channelId, note) =>

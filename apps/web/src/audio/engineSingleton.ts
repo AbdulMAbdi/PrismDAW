@@ -34,6 +34,103 @@ let songStepCounter = 0;
 let lastSubscribedPlaybackMode: string | null = null;
 let unsubscribeModeWatcher: (() => void) | null = null;
 
+// Continuous transport clock tracking for sub-step live recording quantization
+let lastPatternStepIndex = 0;
+let lastPatternStepAudioTime = 0;
+let lastPatternStepDurationSec = 0.125;
+let lastPatternTotalSteps = 16;
+let hasScheduledPatternStep = false;
+const loopWrapListeners = new Set<() => void>();
+const activeCountInTimers: Array<ReturnType<typeof setTimeout>> = [];
+let isCountingInNow = false;
+
+function triggerMetronomeClick(ctx: AudioContext, time: number, isDownbeat: boolean): void {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = isDownbeat ? "triangle" : "sine";
+    osc.frequency.setValueAtTime(isDownbeat ? 1320 : 880, time);
+
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(isDownbeat ? 0.24 : 0.14, time + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.032);
+
+    osc.connect(gain);
+    // Routed directly to ctx.destination so it never bleeds into Mixer FX or offline .wav exports
+    gain.connect(ctx.destination);
+
+    osc.start(time);
+    osc.stop(time + 0.04);
+}
+
+function cancelActiveCountIn(): void {
+    while (activeCountInTimers.length > 0) {
+        const timer = activeCountInTimers.pop();
+        if (timer !== undefined) clearTimeout(timer);
+    }
+    if (isCountingInNow) {
+        isCountingInNow = false;
+        useJamStore.getState().setCountInBeat(null);
+    }
+}
+
+export function subscribeLoopWrap(listener: () => void): () => void {
+    loopWrapListeners.add(listener);
+    return () => {
+        loopWrapListeners.delete(listener);
+    };
+}
+
+function notifyLoopWrap(): void {
+    for (const listener of loopWrapListeners) {
+        try {
+            listener();
+        } catch {
+            // Never let a listener break scheduler timing
+        }
+    }
+}
+
+export function getContinuousPatternClock(): {
+    continuousStep: number;
+    totalSteps: number;
+    stepDurationSec: number;
+    isPlaying: boolean;
+    isCountingIn: boolean;
+    audioTime: number;
+} {
+    const state = useJamStore.getState();
+    const activePattern = state.transport.activePatternId
+        ? state.patterns[state.transport.activePatternId]
+        : undefined;
+    const totalSteps = Math.max(16, activePattern?.lengthSteps ?? lastPatternTotalSteps);
+    const stepDurationSec = secondsPerSixteenth(state.transport.bpm);
+    const now = audioCtx?.currentTime ?? 0;
+
+    if (!state.transport.isPlaying || isCountingInNow || !hasScheduledPatternStep) {
+        return {
+            continuousStep: state.transport.currentStep % totalSteps,
+            totalSteps,
+            stepDurationSec,
+            isPlaying: state.transport.isPlaying && !isCountingInNow,
+            isCountingIn: isCountingInNow,
+            audioTime: now,
+        };
+    }
+
+    const deltaSec = now - lastPatternStepAudioTime;
+    const rawContinuous = lastPatternStepIndex + deltaSec / Math.max(0.01, lastPatternStepDurationSec);
+    const wrapped = ((rawContinuous % totalSteps) + totalSteps) % totalSteps;
+
+    return {
+        continuousStep: wrapped,
+        totalSteps,
+        stepDurationSec: lastPatternStepDurationSec,
+        isPlaying: true,
+        isCountingIn: false,
+        audioTime: now,
+    };
+}
+
 // Queue of scheduled steps waiting for AudioContext.currentTime to catch up
 const visualQueue: ScheduledStepEvent[] = [];
 // Transport-scheduled Booth clips (stopped on transport pause/stop/seek)
@@ -468,6 +565,10 @@ export function getAudioEngine(): {
                         : songStepCounter;
                     const effectiveBar = Math.floor(effectiveStep / 16);
 
+                    if (useJamStore.getState().metronomeEnabled && effectiveStep % 4 === 0) {
+                        triggerMetronomeClick(ctx, event.time, effectiveStep % 16 === 0);
+                    }
+
                     if (effectiveStep % 16 === 0 || transport.songBar !== effectiveBar) {
                         useJamStore.getState().setSongBar(effectiveBar);
                     }
@@ -534,6 +635,19 @@ export function getAudioEngine(): {
                     const patternLen = Math.max(1, activePattern.lengthSteps);
                     const stepInPattern = event.step % patternLen;
 
+                    if (hasScheduledPatternStep && stepInPattern === 0 && lastPatternStepIndex > 0) {
+                        notifyLoopWrap();
+                    }
+                    lastPatternStepIndex = stepInPattern;
+                    lastPatternStepAudioTime = event.time;
+                    lastPatternStepDurationSec = stepDurationSec;
+                    lastPatternTotalSteps = patternLen;
+                    hasScheduledPatternStep = true;
+
+                    if (useJamStore.getState().metronomeEnabled && stepInPattern % 4 === 0) {
+                        triggerMetronomeClick(ctx, event.time, stepInPattern % 16 === 0);
+                    }
+
                     schedulePatternAtStep(
                         engine,
                         activePattern,
@@ -590,6 +704,52 @@ export function getAudioEngine(): {
     };
 }
 
+function beginPlaybackWithOptionalCountIn(ctx: AudioContext, loop: LookaheadScheduler): void {
+    const state = useJamStore.getState();
+    const mode = state.transport.playbackMode ?? state.transport.mode;
+    const shouldCountIn = state.isNoteRecArmed && state.countInEnabled && mode === "pattern";
+
+    if (!shouldCountIn) {
+        hasScheduledPatternStep = false;
+        useJamStore.getState().togglePlay();
+        mixerEngine?.setTransportState(true, true);
+        loop.start();
+        startVisualSyncLoop();
+        return;
+    }
+
+    cancelActiveCountIn();
+    isCountingInNow = true;
+    const beatSec = 60 / Math.max(40, Math.min(240, state.transport.bpm));
+    const startAudioTime = ctx.currentTime + 0.04;
+
+    for (let beat = 0; beat < 4; beat += 1) {
+        const beatAudioTime = startAudioTime + beat * beatSec;
+        triggerMetronomeClick(ctx, beatAudioTime, beat === 0);
+        const delayMs = Math.max(0, (beatAudioTime - ctx.currentTime) * 1000);
+        const timer = setTimeout(() => {
+            if (!isCountingInNow) return;
+            useJamStore.getState().setCountInBeat(beat + 1);
+        }, delayMs);
+        activeCountInTimers.push(timer);
+    }
+
+    const launchDelayMs = Math.max(0, (startAudioTime + 4 * beatSec - ctx.currentTime) * 1000);
+    const launchTimer = setTimeout(() => {
+        if (!isCountingInNow) return;
+        isCountingInNow = false;
+        useJamStore.getState().setCountInBeat(null);
+        hasScheduledPatternStep = false;
+        if (!useJamStore.getState().transport.isPlaying) {
+            useJamStore.getState().togglePlay();
+        }
+        mixerEngine?.setTransportState(true, true);
+        loop.start();
+        startVisualSyncLoop();
+    }, launchDelayMs);
+    activeCountInTimers.push(launchTimer);
+}
+
 export async function startTransportPlayback(): Promise<number> {
     const { audioCtx: ctx, scheduler: loop } = getAudioEngine();
 
@@ -598,13 +758,8 @@ export async function startTransportPlayback(): Promise<number> {
     }
 
     const isCurrentlyPlaying = useJamStore.getState().transport.isPlaying;
-    if (!isCurrentlyPlaying) {
-        // Flip isPlaying BEFORE loop.start() so LookaheadScheduler's synchronous first tick
-        // (Step 0 / Bar 1) is never skipped.
-        useJamStore.getState().togglePlay();
-        mixerEngine?.setTransportState(true, true);
-        loop.start();
-        startVisualSyncLoop();
+    if (!isCurrentlyPlaying && !isCountingInNow) {
+        beginPlaybackWithOptionalCountIn(ctx, loop);
     }
 
     return ctx.currentTime;
@@ -617,23 +772,27 @@ export async function toggleTransportPlayback(): Promise<void> {
         await ctx.resume();
     }
 
+    if (isCountingInNow) {
+        pauseTransportPlayback();
+        return;
+    }
+
     const isCurrentlyPlaying = useJamStore.getState().transport.isPlaying;
     if (isCurrentlyPlaying) {
         pauseTransportPlayback();
         return;
     }
 
-    // Flip isPlaying BEFORE loop.start() so Step 0 / Bar 1 triggers immediately on pass 1.
-    useJamStore.getState().togglePlay();
-    mixerEngine?.setTransportState(true, true);
-    loop.start();
-    startVisualSyncLoop();
+    beginPlaybackWithOptionalCountIn(ctx, loop);
 }
 
 export function pauseTransportPlayback(): void {
+    cancelActiveCountIn();
     if (scheduler) {
         scheduler.pause();
     }
+    hasScheduledPatternStep = false;
+    notifyLoopWrap();
     mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();
@@ -642,9 +801,12 @@ export function pauseTransportPlayback(): void {
 }
 
 export function stopTransportPlayback(): void {
+    cancelActiveCountIn();
     if (scheduler) {
         scheduler.stop();
     }
+    hasScheduledPatternStep = false;
+    notifyLoopWrap();
     mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();

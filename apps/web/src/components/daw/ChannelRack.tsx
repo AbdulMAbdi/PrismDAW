@@ -106,6 +106,10 @@ export function ChannelRack() {
   const toggleStep = useJamStore((s) => s.toggleStep);
   const selectedPianoChannelId = useJamStore((s) => s.selectedPianoChannelId);
   const selectPianoChannel = useJamStore((s) => s.selectPianoChannel);
+  const selectedLiveChannelId = useJamStore((s) => s.selectedLiveChannelId);
+  const setSelectedLiveChannelId = useJamStore((s) => s.setSelectedLiveChannelId);
+  const qwertyKeysEnabled = useJamStore((s) => s.qwertyKeysEnabled);
+  const isNoteRecArmed = useJamStore((s) => s.isNoteRecArmed);
   const setChannelReverbSend = useJamStore((s) => s.setChannelReverbSend);
 
   const addChannel = useJamStore((s) => s.addChannel);
@@ -127,6 +131,10 @@ export function ChannelRack() {
   const patternChannels = resolvePatternChannels(activePattern, channels);
 
   const handlePreviewChannel = async (channel: Channel) => {
+    setSelectedLiveChannelId(channel.id);
+    if (isMelodicChannel(channel)) {
+      selectPianoChannel(channel.id);
+    }
     const { audioCtx, synth, mixer, sampled } = getAudioEngine();
     if (audioCtx.state === "suspended") {
       await audioCtx.resume();
@@ -395,7 +403,11 @@ export function ChannelRack() {
                         : `${channel.name} (click to audition)`
                     }
                     onClick={() => void handlePreviewChannel(channel)}
-                    className="flex h-9 min-w-0 flex-1 items-center justify-between gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 text-left text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)] md:w-[132px] md:flex-none md:px-2.5 md:text-xs"
+                    className={`flex h-9 min-w-0 flex-1 items-center justify-between gap-1.5 rounded-md border bg-[var(--bg-control)] px-2 text-left text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)] md:w-[132px] md:flex-none md:px-2.5 md:text-xs ${
+                      (qwertyKeysEnabled || isNoteRecArmed) && selectedLiveChannelId === channel.id
+                        ? "border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/40"
+                        : "border-[var(--border-subtle)]"
+                    }`}
                   >
                     <span className="truncate">{channel.name}</span>
                     {isSampledInstrumentId(channel.instrumentId ?? channel.id) &&

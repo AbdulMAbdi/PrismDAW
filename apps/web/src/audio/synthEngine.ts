@@ -2861,4 +2861,133 @@ export class SynthEngine {
     carrier.stop(stopTime + 0.01);
     mod.stop(stopTime + 0.01);
   }
+
+  /**
+   * Starts a polyphonic live-held melodic/bass voice routed through the active output
+   * (MixerEngine insert or Master). Sustains naturally until `release()` is called,
+   * with a 12-second safety cap so voices can never leak.
+   */
+  public startLiveMelodicVoice(params: {
+    kind: string;
+    instrumentId?: string;
+    freqHz: number;
+    velocity: number;
+    reverbSend: number;
+  }): { release: () => void } {
+    const now = this.ctx.currentTime;
+    const safeFreq = Math.max(28, Math.min(4200, Number.isFinite(params.freqHz) ? params.freqHz : 261.63));
+    const safeVel = Math.max(0.05, Math.min(1, Number.isFinite(params.velocity) ? params.velocity : 0.8));
+    const safeRev = Math.max(0, Math.min(1, Number.isFinite(params.reverbSend) ? params.reverbSend : 0));
+    const maxHoldSec = 12;
+
+    const id = params.instrumentId ?? params.kind;
+    const isBass = params.kind === "bass";
+    const isPad = id === "poly-pad" || id === "choir-pad";
+    const isPluck =
+      params.kind === "guitar" ||
+      id === "clean-guitar" ||
+      id === "muted-guitar" ||
+      id === "arp-pluck" ||
+      id === "fm-marimba" ||
+      id === "fm-bell-pluck";
+
+    // Plucky/karplus-strong instruments trigger naturally with a generous sustain tail
+    if (isPluck) {
+      if (params.kind === "guitar") {
+        this.triggerGuitar(now, safeFreq, 1.4, safeVel, safeRev);
+      } else {
+        this.triggerMelodic(id as InstrumentId, now, safeFreq, 1.1, safeVel, safeRev);
+      }
+      return { release: () => {} };
+    }
+
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    const oscBGain = this.ctx.createGain();
+    const filter = this.ctx.createBiquadFilter();
+    const ampGain = this.ctx.createGain();
+
+    if (isBass) {
+      oscA.type = id === "sub-bass" || id === "glide-808" ? "sine" : "sawtooth";
+      oscB.type = "triangle";
+      oscA.frequency.setValueAtTime(safeFreq, now);
+      oscB.frequency.setValueAtTime(safeFreq, now);
+      oscB.detune.setValueAtTime(id === "reese-bass" ? 8 : 0, now);
+      oscBGain.gain.setValueAtTime(0.35, now);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(Math.min(1600, safeFreq * (4.5 + safeVel * 4)), now);
+      filter.Q.setValueAtTime(id === "acid-bass" ? 4.5 : 1.2, now);
+    } else if (isPad) {
+      oscA.type = "sawtooth";
+      oscB.type = "sawtooth";
+      oscA.frequency.setValueAtTime(safeFreq, now);
+      oscB.frequency.setValueAtTime(safeFreq, now);
+      oscA.detune.setValueAtTime(-4.5, now);
+      oscB.detune.setValueAtTime(4.5, now);
+      oscBGain.gain.setValueAtTime(0.45, now);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(Math.min(3400, safeFreq * 3.8), now);
+      filter.Q.setValueAtTime(1.0, now);
+    } else if (id === "piano" || id === "electric-piano" || id === "lofi-keys" || id === "organ") {
+      oscA.type = "triangle";
+      oscB.type = "sine";
+      oscA.frequency.setValueAtTime(safeFreq, now);
+      oscB.frequency.setValueAtTime(safeFreq * 2, now);
+      oscBGain.gain.setValueAtTime(id === "organ" ? 0.45 : 0.2, now);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(Math.min(4800, safeFreq * (4 + safeVel * 4)), now);
+      filter.Q.setValueAtTime(0.8, now);
+    } else {
+      // Lead / Synth / Brass
+      oscA.type = "sawtooth";
+      oscB.type = "sawtooth";
+      oscA.frequency.setValueAtTime(safeFreq, now);
+      oscB.frequency.setValueAtTime(safeFreq, now);
+      oscA.detune.setValueAtTime(-5, now);
+      oscB.detune.setValueAtTime(5, now);
+      oscBGain.gain.setValueAtTime(0.45, now);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(Math.min(6200, safeFreq * (4.5 + safeVel * 4)), now);
+      filter.Q.setValueAtTime(1.6, now);
+    }
+
+    const attackSec = isPad ? 0.08 : 0.004;
+    const peakGain = Math.max(0.001, safeVel * (isBass ? 0.42 : 0.24));
+    const sustainGain = peakGain * (isBass || isPad ? 0.85 : 0.68);
+
+    ampGain.gain.setValueAtTime(0.0001, now);
+    ampGain.gain.linearRampToValueAtTime(peakGain, now + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(Math.max(0.001, sustainGain), now + attackSec + 0.14);
+
+    oscA.connect(filter);
+    oscB.connect(oscBGain);
+    oscBGain.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithPitchPan(ampGain, safeFreq, now, safeRev, isBass ? 0 : 0.18);
+
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + maxHoldSec);
+    oscB.stop(now + maxHoldSec);
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const t = this.ctx.currentTime;
+      const releaseSec = isPad ? 0.24 : 0.09;
+      try {
+        ampGain.gain.cancelScheduledValues(t);
+        const currentVal = Math.max(0.0005, ampGain.gain.value || sustainGain);
+        ampGain.gain.setValueAtTime(currentVal, t);
+        ampGain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec);
+        oscA.stop(t + releaseSec + 0.02);
+        oscB.stop(t + releaseSec + 0.02);
+      } catch {
+        // Ignore already-stopped oscillators
+      }
+    };
+
+    return { release };
+  }
 }

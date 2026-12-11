@@ -99,6 +99,9 @@ export function PianoRoll() {
   const selectedPianoChannelId = useJamStore((s) => s.selectedPianoChannelId);
 
   const selectPianoChannel = useJamStore((s) => s.selectPianoChannel);
+  const setPianoRollSnapStep = useJamStore((s) => s.setPianoRollSnapStep);
+  const activeLiveMidiNotes = useJamStore((s) => s.activeLiveMidiNotes);
+  const inProgressRecordedNotes = useJamStore((s) => s.inProgressRecordedNotes);
   const upsertPianoNote = useJamStore((s) => s.upsertPianoNote);
   const deletePianoNote = useJamStore((s) => s.deletePianoNote);
   const lastNoteDurationSteps = useJamStore((s) => s.lastNoteDurationSteps);
@@ -324,8 +327,13 @@ export function PianoRoll() {
 
   const handleSnapChange = (nextSnap: SnapStep) => {
     setSnapStep(nextSnap);
+    setPianoRollSnapStep(nextSnap);
     snapOverrideDurationRef.current = nextSnap;
   };
+
+  useEffect(() => {
+    setPianoRollSnapStep(snapStep);
+  }, [setPianoRollSnapStep, snapStep]);
 
   const handleCellClick = async (
     midi: number,
@@ -1041,8 +1049,10 @@ export function PianoRoll() {
             {PIANO_ROLL_ROWS.map((row) => {
               const inScale = isInScale(row.pitchClass, row.isBlackKey);
               const isRoot = isRootPitch(row.pitchClass);
+              const isLiveHeld = activeLiveMidiNotes.includes(row.midi);
               const rowNotes = notes.filter((n) => n.midi === row.midi);
               const rowGhostNotes = ghostNotes.filter((gn) => gn.midi === row.midi);
+              const rowRecordingNotes = inProgressRecordedNotes.filter((rn) => rn.midi === row.midi);
 
               return (
                 <div
@@ -1055,19 +1065,25 @@ export function PianoRoll() {
                     type="button"
                     onClick={() => void handleAuditionPitch(row.midi)}
                     style={{
-                      backgroundColor: isRoot
-                        ? "var(--bg-surface)"
-                        : inScale
-                          ? "var(--grid-key-in-scale)"
-                          : "var(--grid-key-out-scale)",
-                      backgroundImage: isRoot
-                        ? "linear-gradient(var(--grid-key-root), var(--grid-key-root))"
-                        : undefined,
-                      color: isRoot
-                        ? "var(--grid-key-root-text)"
-                        : inScale
-                          ? "var(--text-primary)"
-                          : "var(--text-muted)",
+                      backgroundColor: isLiveHeld
+                        ? "var(--accent-primary)"
+                        : isRoot
+                          ? "var(--bg-surface)"
+                          : inScale
+                            ? "var(--grid-key-in-scale)"
+                            : "var(--grid-key-out-scale)",
+                      backgroundImage:
+                        !isLiveHeld && isRoot
+                          ? "linear-gradient(var(--grid-key-root), var(--grid-key-root))"
+                          : undefined,
+                      color: isLiveHeld
+                        ? "var(--accent-primary-contrast)"
+                        : isRoot
+                          ? "var(--grid-key-root-text)"
+                          : inScale
+                            ? "var(--text-primary)"
+                            : "var(--text-muted)",
+                      boxShadow: isLiveHeld ? "0 0 10px var(--accent-glow)" : undefined,
                     }}
                     className="sticky left-0 z-10 flex h-6 items-center justify-between border-r border-[var(--border-strong)] px-2 font-mono text-[10px] transition hover:brightness-110"
                   >
@@ -1146,6 +1162,30 @@ export function PianoRoll() {
                             opacity: 0.24,
                           }}
                           className="pointer-events-none absolute top-0 bottom-0"
+                        />
+                      );
+                    })}
+
+                    {/* Live In-Progress Recorded Notes Overlay */}
+                    {rowRecordingNotes.map((rn, idx) => {
+                      const spanSteps = Math.max(
+                        snapStep,
+                        activeStepIndex >= rn.startStep
+                          ? activeStepIndex - rn.startStep + snapStep
+                          : snapStep,
+                      );
+                      const clampedSpan = Math.min(spanSteps, Math.max(snapStep, totalSteps - rn.startStep));
+                      const leftPct = (rn.startStep / totalSteps) * 100;
+                      const widthPct = (clampedSpan / totalSteps) * 100;
+                      return (
+                        <span
+                          key={`rec-${rn.midi}-${rn.startStep}-${idx}`}
+                          aria-hidden="true"
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                          }}
+                          className="pointer-events-none absolute top-0.5 bottom-0.5 animate-pulse rounded-sm border border-rose-400 bg-rose-500/45 shadow-[0_0_8px_rgba(244,63,94,0.55)]"
                         />
                       );
                     })}

@@ -20,6 +20,7 @@ Sequence drum grooves and melodic parts on a per-pattern Channel Rack and 5-octa
   - **Soft Clipper / Drive:** Real-time `tanh` waveshaper saturation curve.
   - **PrismBeat:** BPM-synced Gross Beat-style Time & Gate `AudioWorklet` (*Half-Time*, *Reverse*, *Tape Stop*, *Pump*, *Gate*, *Stutter*).
 - **Per-Pattern Channel Rack, 5-Octave Piano Roll (`C2–C7`) & Song Grid:** Build 1-to-8 bar patterns (16–128 steps) with per-pattern channel isolation, drag-to-reorder rows, and inline melodic previews. Edit notes across `C2–C7` (`MIDI 36–96`) with smart `C3–C4` auto-scroll, full-screen modal expansion (`Esc` to exit), drag-to-resize, ghost notes, and musical scale shading, then arrange clips on an auto-expanding Song Grid (up to 256 bars).
+- **QWERTY Keys, Web MIDI & Live Quantized Recording:** Play polyphonic melodies, chords, and drum hits live using a 2-octave FL Studio-style computer keyboard layout (`Z–M` / `Q–I` with `[` / `]` octave shifting) or plug-and-play USB/Bluetooth MIDI controllers via the Web MIDI API (with velocity and `CC 64` sustain pedal support). Arm `Note Rec` with the built-in procedural metronome (`Click`) and 1-bar count-in to overdub quantized notes directly into the Piano Roll and Channel Rack in real time.
 - **Read-Only Share Previews (`/share/[id]`):** Generate shareable song preview links featuring a theme-tinted glass prism visualizer, bar-ruler seeking, and pattern soloing, with per-link toggles to optionally include a **live studio invite** or **allow listeners to export** (`.wav` / `.json`).
 - **Minimal Booth:** Capture mic-only takes during playback with sidebar controls and a `+1.0s` auto-cutoff grace window, audition takes with a dedicated Play/Pause player and live timer, shape audio in-browser (trim, gain, buffer reverse, pitch/speed `playbackRate`, and filter), and brush clips onto the `SongGrid` with live `Song`-mode and `.wav` export parity.
 - **Brand-Aligned WebGL2 Visualizer:** Streams real-time FFT frequency bands (bass, mid, treble) with perceptual gain tilt and asymmetric attack/release smoothing into 4 Prism-branded GLSL shader presets (*Prism Refraction*, *Prism Tunnel*, *Crystal Lattice*, *Prism Pulse*) with theme-harmonized backdrops, `Hide HUD`, and `Fullscreen` at 60fps+ without triggering React re-renders.
@@ -32,7 +33,7 @@ Sequence drum grooves and melodic parts on a per-pattern Channel Rack and 5-octa
 
 ```mermaid
 graph LR
-    Client["Browser (Next.js + Web Audio / AudioWorklet + smplr + WebGL2)"]
+    Client["Browser (Next.js + Web Audio / AudioWorklet + smplr + Web MIDI + WebGL2)"]
     Worker["Cloudflare Workers + Durable Objects"]
     API["Next.js API (Vercel)"]
     DB["PostgreSQL (Neon + Drizzle)"]

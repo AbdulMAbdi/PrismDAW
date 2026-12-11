@@ -10,6 +10,14 @@ import {
   toggleTransportPlayback,
 } from "@/audio/engineSingleton";
 import { getAllBoothBuffers } from "@/audio/boothCapture";
+import {
+  LIVE_MAX_OCTAVE,
+  LIVE_MIN_OCTAVE,
+  mapQwertyKeyToMidi,
+  shouldIgnoreQwertyEvent,
+} from "@/audio/liveInputUtils";
+import { getLiveNoteInputController } from "@/audio/liveNoteInputController";
+import { isWebMidiSupported, type MidiConnectionStatus } from "@/audio/midiInputManager";
 import { renderProjectToWav, type OfflineRenderStatus } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
@@ -60,6 +68,24 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const toggleLoop = useJamStore((s) => s.toggleLoop);
   const isMixerOpen = useJamStore((s) => s.isMixerOpen);
   const toggleMixerOpen = useJamStore((s) => s.toggleMixerOpen);
+  const qwertyKeysEnabled = useJamStore((s) => s.qwertyKeysEnabled);
+  const toggleQwertyKeys = useJamStore((s) => s.toggleQwertyKeys);
+  const qwertyOctave = useJamStore((s) => s.qwertyOctave);
+  const setQwertyOctave = useJamStore((s) => s.setQwertyOctave);
+  const isNoteRecArmed = useJamStore((s) => s.isNoteRecArmed);
+  const toggleNoteRecArmed = useJamStore((s) => s.toggleNoteRecArmed);
+  const metronomeEnabled = useJamStore((s) => s.metronomeEnabled);
+  const toggleMetronome = useJamStore((s) => s.toggleMetronome);
+  const countInEnabled = useJamStore((s) => s.countInEnabled);
+  const toggleCountIn = useJamStore((s) => s.toggleCountIn);
+  const countInBeat = useJamStore((s) => s.countInBeat);
+
+  const [midiSupported] = useState(() => isWebMidiSupported());
+  const [midiStatus, setMidiStatus] = useState<MidiConnectionStatus>(() =>
+    isWebMidiSupported() ? "disconnected" : "unsupported",
+  );
+  const [midiInputNames, setMidiInputNames] = useState<readonly string[]>([]);
+  const activeQwertyKeysRef = useRef<Map<string, number>>(new Map());
 
   const [isEditingBpm, setIsEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
@@ -97,6 +123,91 @@ export function TransportBar({ roomId }: { roomId: string }) {
   useEffect(() => {
     setTransportBpm(bpm);
   }, [bpm]);
+
+  // Subscribe to Web MIDI manager connection state & device hot-plugs
+  useEffect(() => {
+    const midiManager = getLiveNoteInputController().getMidiManager();
+    return midiManager.subscribe(() => {
+      setMidiStatus(midiManager.getStatus());
+      setMidiInputNames(midiManager.getConnectedInputNames());
+    });
+  }, []);
+
+  // QWERTY Keyboard-to-Piano ('Keys' mode) listener
+  useEffect(() => {
+    const controller = getLiveNoteInputController();
+    const heldMap = activeQwertyKeysRef.current;
+
+    if (!qwertyKeysEnabled) {
+      if (heldMap.size > 0) {
+        heldMap.clear();
+        controller.allNotesOff();
+      }
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (shouldIgnoreQwertyEvent(event)) return;
+
+      if (event.key === "[") {
+        event.preventDefault();
+        setQwertyOctave(useJamStore.getState().qwertyOctave - 1);
+        return;
+      }
+      if (event.key === "]") {
+        event.preventDefault();
+        setQwertyOctave(useJamStore.getState().qwertyOctave + 1);
+        return;
+      }
+
+      const keyLower = event.key.toLowerCase();
+      if (heldMap.has(keyLower)) return;
+
+      const midi = mapQwertyKeyToMidi(event.key, useJamStore.getState().qwertyOctave);
+      if (midi === null) return;
+
+      event.preventDefault();
+      heldMap.set(keyLower, midi);
+      void controller.noteOn(midi, 0.85);
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      const keyLower = event.key.toLowerCase();
+      const midi = heldMap.get(keyLower);
+      if (midi === undefined) return;
+      heldMap.delete(keyLower);
+      controller.noteOff(midi);
+    };
+
+    const handleWindowBlur = () => {
+      heldMap.clear();
+      controller.allNotesOff();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
+      if (heldMap.size > 0) {
+        heldMap.clear();
+        controller.allNotesOff();
+      }
+    };
+  }, [qwertyKeysEnabled, setQwertyOctave]);
+
+  const handleToggleMidi = async () => {
+    if (!midiSupported) return;
+    const midiManager = getLiveNoteInputController().getMidiManager();
+    if (midiStatus === "connected") {
+      midiManager.disconnect();
+    } else {
+      await midiManager.connect();
+    }
+  };
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -617,7 +728,87 @@ export function TransportBar({ roomId }: { roomId: string }) {
                   <path d="M21 13v1a4 4 0 0 1-4 4H3" />
                 </svg>
               </button>
+
+              {/* Live Quantized Note Recording Arm */}
+              <button
+                type="button"
+                onClick={toggleNoteRecArmed}
+                aria-pressed={isNoteRecArmed}
+                aria-label={isNoteRecArmed ? "Disarm Note Recording" : "Arm Note Recording"}
+                title={
+                  isNoteRecArmed
+                    ? "Note Rec Armed — play QWERTY Keys or MIDI while playing to record quantized notes"
+                    : "Arm Note Rec (Quantized Piano Roll & Drum Recording)"
+                }
+                className={`flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition ${
+                  isNoteRecArmed
+                    ? "border-rose-500 bg-rose-500/20 text-rose-400 shadow-[0_0_10px_rgba(244,63,94,0.35)]"
+                    : "border-transparent bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    isNoteRecArmed ? "animate-pulse bg-rose-500" : "bg-rose-500/60"
+                  }`}
+                />
+                <span className="hidden sm:inline">Note Rec</span>
+              </button>
+
+              {/* Metronome Click Toggle */}
+              <button
+                type="button"
+                onClick={toggleMetronome}
+                aria-pressed={metronomeEnabled}
+                aria-label={metronomeEnabled ? "Disable metronome click" : "Enable metronome click"}
+                title={metronomeEnabled ? "Metronome Click: On" : "Metronome Click: Off"}
+                className={`flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition ${
+                  metronomeEnabled
+                    ? "border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]"
+                    : "border-transparent bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>Click</span>
+              </button>
+
+              {/* Optional 1-Bar Count-In Toggle (visible when Note Rec is armed) */}
+              {isNoteRecArmed ? (
+                <button
+                  type="button"
+                  onClick={toggleCountIn}
+                  aria-pressed={countInEnabled}
+                  title={countInEnabled ? "1-Bar Count-In: On" : "1-Bar Count-In: Off"}
+                  className={`flex h-8 items-center rounded-md border px-1.5 font-mono text-[10px] font-semibold transition ${
+                    countInEnabled
+                      ? "border-amber-400/60 bg-amber-400/15 text-amber-300"
+                      : "border-transparent bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  1-Bar
+                </button>
+              ) : null}
             </div>
+
+            {/* Count-In Indicator (1 · 2 · 3 · 4) */}
+            {countInBeat !== null ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-2.5 py-1 font-mono text-xs font-bold text-amber-300"
+              >
+                {[1, 2, 3, 4].map((beat) => (
+                  <span
+                    key={beat}
+                    className={
+                      countInBeat === beat
+                        ? "scale-110 text-amber-200 underline underline-offset-2"
+                        : "opacity-40"
+                    }
+                  >
+                    {beat}
+                  </span>
+                ))}
+              </div>
+            ) : null}
 
             {/* Validated Numeric BPM Control (40-240) */}
             <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1">
@@ -720,6 +911,72 @@ export function TransportBar({ roomId }: { roomId: string }) {
               <span className="text-[var(--border-strong)]">|</span>
               <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
               <span>/ {totalTimeLabel}</span>
+            </div>
+
+            {/* QWERTY Keys Mode + Octave Selector + Web MIDI */}
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-0.5">
+              <button
+                type="button"
+                aria-pressed={qwertyKeysEnabled}
+                onClick={toggleQwertyKeys}
+                title="QWERTY Keyboard-to-Piano (Z–M lower, Q–I upper, [ / ] octave)"
+                className={`rounded-md px-2 py-1 text-xs font-semibold transition ${
+                  qwertyKeysEnabled
+                    ? "bg-[var(--accent-primary)] text-[var(--accent-primary-contrast)] shadow-xs"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Keys
+              </button>
+              {qwertyKeysEnabled ? (
+                <div className="flex items-center gap-0.5 px-0.5 font-mono text-[10px]">
+                  <button
+                    type="button"
+                    disabled={qwertyOctave <= LIVE_MIN_OCTAVE}
+                    onClick={() => setQwertyOctave(qwertyOctave - 1)}
+                    aria-label="Octave down"
+                    title="Octave down ([)"
+                    className="flex h-5 w-4 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  >
+                    -
+                  </button>
+                  <span className="w-6 text-center font-semibold text-[var(--text-primary)]">
+                    C{qwertyOctave}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={qwertyOctave >= LIVE_MAX_OCTAVE}
+                    onClick={() => setQwertyOctave(qwertyOctave + 1)}
+                    aria-label="Octave up"
+                    title="Octave up (])"
+                    className="flex h-5 w-4 items-center justify-center rounded bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  >
+                    +
+                  </button>
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={!midiSupported}
+                onClick={() => void handleToggleMidi()}
+                title={
+                  !midiSupported
+                    ? "Hardware MIDI requires Chrome, Edge, or Firefox"
+                    : midiStatus === "connected"
+                      ? midiInputNames.length > 0
+                        ? `MIDI Connected: ${midiInputNames.join(", ")} (click to disconnect)`
+                        : "MIDI Active — plug in a USB/Bluetooth MIDI controller"
+                      : "Connect Hardware MIDI Controller"
+                }
+                className={`rounded-md px-2 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  midiStatus === "connected"
+                    ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                MIDI{midiStatus === "connected" && midiInputNames.length > 0 ? ` (${midiInputNames.length})` : ""}
+              </button>
             </div>
 
             <button

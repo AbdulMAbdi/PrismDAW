@@ -63,7 +63,7 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
               Prism Studio Quick Reference
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Sequencer, Mixer &amp; FX, Hybrid Instruments, Vocal Booth, Visualizer &amp; Sharing
+              Sequencer, Live Keys &amp; MIDI, Mixer &amp; FX, Hybrid Instruments, Vocal Booth &amp; Sharing
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -111,13 +111,18 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
                 <code className="font-mono text-[11px]">.wav</code> renders (including Mixer FX, sampled instruments, and Booth takes) and{" "}
                 <code className="font-mono text-[11px]">.json</code> session saves.
               </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Note Rec &amp; Metronome:</strong>{" "}
+                Arm <code className="font-mono text-[11px]">Note Rec</code> (●) with optional{" "}
+                <code className="font-mono text-[11px]">Click</code> metronome and 1-bar count-in to record live QWERTY/MIDI notes and drum hits quantized directly into the active pattern.
+              </li>
             </ul>
           </section>
 
-          {/* 2. Piano Roll (C2–C7) */}
+          {/* 2. Piano Roll, Keys & MIDI (C2–C7) */}
           <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
             <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
-              Piano Roll (C2–C7)
+              Piano Roll, Keys &amp; MIDI (C2–C7)
             </h3>
             <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
               <li>
@@ -143,6 +148,14 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
                 <code className="font-mono text-[11px]">V</code> paste at cursor,{" "}
                 <code className="font-mono text-[11px]">Ctrl/Cmd+↑/↓</code> octave shift,{" "}
                 <code className="font-mono text-[11px]">Del/Backspace</code> delete.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">QWERTY Keys Mode:</strong>{" "}
+                Toggle <code className="font-mono text-[11px]">Keys</code> in the toolbar to play two chromatic octaves (<code className="font-mono text-[11px]">Z–M</code> lower, <code className="font-mono text-[11px]">Q–I</code> upper) and shift octaves (<code className="font-mono text-[11px]">C2–C7</code>) with <code className="font-mono text-[11px]">[</code> / <code className="font-mono text-[11px]">]</code>.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Hardware MIDI:</strong>{" "}
+                Click <code className="font-mono text-[11px]">MIDI</code> (Chrome, Edge, Firefox) to connect USB/Bluetooth controllers with velocity and sustain pedal (<code className="font-mono text-[11px]">CC 64</code>) support for live jamming and quantized chord overdubbing.
               </li>
             </ul>
           </section>
