@@ -1,11 +1,17 @@
-import { INSTRUMENT_CATALOG, isPercussionChannel } from "@prismdaw/shared";
+import {
+  INSTRUMENT_CATALOG,
+  isPercussionChannel,
+  isSampledInstrumentId,
+} from "@prismdaw/shared";
 import type { InstrumentPreset } from "@prismdaw/shared";
 import { getAudioEngine } from "@/audio/engineSingleton";
+import type { SampledInstrumentEngine } from "@/audio/sampledInstrumentEngine";
 import { midiToFrequency, type SynthEngine } from "@/audio/synthEngine";
 
 export type InstrumentPickerCategoryId =
   | "percussion"
   | "keys"
+  | "orchestral"
   | "synths"
   | "bass"
   | "guitars";
@@ -18,13 +24,37 @@ export interface InstrumentPickerCategory {
 export const INSTRUMENT_PICKER_CATEGORIES: readonly InstrumentPickerCategory[] = [
   { id: "percussion", label: "Percussion" },
   { id: "keys", label: "Keys & Pianos" },
+  { id: "orchestral", label: "Strings & Brass" },
   { id: "synths", label: "Synths & Pads" },
   { id: "bass", label: "Bass" },
   { id: "guitars", label: "Guitars" },
 ] as const;
 
-const KEYS_IDS = new Set(["piano", "electric-piano", "clavinet", "organ"]);
-const GUITAR_IDS = new Set(["guitar", "clean-guitar", "muted-guitar"]);
+const KEYS_IDS = new Set([
+  "piano",
+  "electric-piano",
+  "clavinet",
+  "organ",
+  "fm-marimba",
+  "lofi-keys",
+  "sampled-grand-piano",
+  "sampled-rhodes-ep",
+  "sampled-wurlitzer-ep",
+]);
+const ORCHESTRAL_IDS = new Set([
+  "sampled-warm-strings",
+  "sampled-solo-cello",
+  "sampled-brass-section",
+  "sampled-flute",
+]);
+const GUITAR_IDS = new Set([
+  "guitar",
+  "clean-guitar",
+  "muted-guitar",
+  "sampled-acoustic-steel",
+  "sampled-jazz-guitar",
+  "sampled-harp",
+]);
 
 export function getInstrumentPickerCategory(
   preset: Pick<InstrumentPreset, "id" | "kind" | "category">,
@@ -34,6 +64,9 @@ export function getInstrumentPickerCategory(
   }
   if (preset.kind === "bass") {
     return "bass";
+  }
+  if (ORCHESTRAL_IDS.has(preset.id)) {
+    return "orchestral";
   }
   if (preset.kind === "piano" || KEYS_IDS.has(preset.id)) {
     return "keys";
@@ -50,6 +83,7 @@ export function groupInstrumentCatalog(
   const grouped: Record<InstrumentPickerCategoryId, InstrumentPreset[]> = {
     percussion: [],
     keys: [],
+    orchestral: [],
     synths: [],
     bass: [],
     guitars: [],
@@ -81,6 +115,10 @@ export interface PreviewAudioEngineLike {
     | "triggerBass"
     | "triggerMelodic"
   >;
+  mixer?: {
+    getInsertInput: (insertId: number) => AudioNode;
+  };
+  sampled?: Pick<SampledInstrumentEngine, "preload" | "triggerNote" | "triggerDrumHit">;
 }
 
 const PREVIEW_VELOCITY = 0.85;
@@ -93,9 +131,32 @@ export async function previewInstrumentPreset(
   preset: Pick<InstrumentPreset, "id" | "kind">,
   engineOverride?: PreviewAudioEngineLike,
 ): Promise<void> {
-  const { audioCtx, synth } = engineOverride ?? getAudioEngine();
+  const engine = engineOverride ?? getAudioEngine();
+  const { audioCtx, synth } = engine;
   if (audioCtx.state === "suspended") {
     await audioCtx.resume();
+  }
+
+  if (isSampledInstrumentId(preset.id) && engine.sampled && engine.mixer) {
+    const dest = engine.mixer.getInsertInput(0);
+    const loaded = await engine.sampled.preload(preset.id, dest);
+    if (!loaded) return;
+    const playTime = audioCtx.currentTime;
+    if (isPercussionChannel(preset)) {
+      engine.sampled.triggerDrumHit(preset.id, dest, playTime, PREVIEW_VELOCITY, PREVIEW_REVERB_SEND);
+    } else {
+      const midi = preset.kind === "bass" ? 36 : 60;
+      engine.sampled.triggerNote(
+        preset.id,
+        dest,
+        playTime,
+        midi,
+        PREVIEW_DURATION_SEC,
+        PREVIEW_VELOCITY,
+        PREVIEW_REVERB_SEND,
+      );
+    }
+    return;
   }
 
   const now = audioCtx.currentTime;

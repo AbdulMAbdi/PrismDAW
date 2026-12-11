@@ -13,6 +13,8 @@ export type ChannelKind =
 
 export type InstrumentCategory = "percussion" | "melodic";
 
+export type InstrumentEngine = "procedural" | "sampled";
+
 export type PercussionInstrumentId =
   | "open-hat"
   | "clap"
@@ -21,7 +23,11 @@ export type PercussionInstrumentId =
   | "tom-mid"
   | "tom-high"
   | "cowbell"
-  | "shaker";
+  | "shaker"
+  | "crash-cymbal"
+  | "finger-snap"
+  | "conga-808"
+  | "woodblock";
 
 export type MelodicInstrumentId =
   | "electric-piano"
@@ -31,7 +37,13 @@ export type MelodicInstrumentId =
   | "muted-guitar"
   | "poly-pad"
   | "synth-lead"
-  | "arp-pluck";
+  | "arp-pluck"
+  | "fm-marimba"
+  | "lofi-keys"
+  | "supersaw-lead"
+  | "synth-brass"
+  | "fm-bell-pluck"
+  | "choir-pad";
 
 export type BassInstrumentId =
   | "sub-bass"
@@ -40,7 +52,25 @@ export type BassInstrumentId =
   | "pluck-bass"
   | "fm-bass"
   | "analog-bass"
-  | "dub-bass";
+  | "dub-bass"
+  | "glide-808"
+  | "fm-slap-bass";
+
+export type SampledInstrumentId =
+  | "sampled-grand-piano"
+  | "sampled-rhodes-ep"
+  | "sampled-wurlitzer-ep"
+  | "sampled-warm-strings"
+  | "sampled-solo-cello"
+  | "sampled-brass-section"
+  | "sampled-flute"
+  | "sampled-acoustic-steel"
+  | "sampled-jazz-guitar"
+  | "sampled-harp"
+  | "sampled-kick-808"
+  | "sampled-snare-808"
+  | "sampled-hat-808"
+  | "sampled-clap-808";
 
 export type InstrumentId =
   | "kick"
@@ -52,6 +82,7 @@ export type InstrumentId =
   | PercussionInstrumentId
   | MelodicInstrumentId
   | BassInstrumentId
+  | SampledInstrumentId
   | (string & {});
 
 export interface InstrumentPreset {
@@ -60,6 +91,8 @@ export interface InstrumentPreset {
   kind: ChannelKind;
   category: InstrumentCategory;
   defaultColor: string;
+  /** Synthesis backend; omitted or "procedural" uses SynthEngine, "sampled" uses smplr. */
+  engine?: InstrumentEngine;
 }
 
 export type SynthWaveform = "sine" | "triangle" | "sawtooth" | "square";

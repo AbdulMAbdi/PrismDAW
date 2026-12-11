@@ -7,6 +7,7 @@ import {
   computeGroupMoveDelta,
   copyNotesToClipboard,
   isMelodicChannel,
+  isSampledInstrumentId,
   PIANO_ROLL_BASS_CENTER_MIDI,
   PIANO_ROLL_DEFAULT_CENTER_MIDI,
   PIANO_ROLL_MAX_MIDI,
@@ -266,41 +267,57 @@ export function PianoRoll() {
   const handleAuditionPitch = async (midi: number) => {
     if (!selectedChannel) return;
 
-    const { audioCtx, synth } = getAudioEngine();
+    const { audioCtx, synth, mixer, sampled } = getAudioEngine();
     if (audioCtx.state === "suspended") {
       await audioCtx.resume();
     }
 
-    const now = audioCtx.currentTime;
-    const freqHz = midiToFrequency(midi);
     const vol = resolveChannelPatternVolume(activePattern, selectedChannel);
     const rev = activePattern?.reverbByChannel?.[selectedChannel.id] ?? 0;
+    const instrumentId = selectedChannel.instrumentId ?? selectedChannel.id;
 
-    if (selectedChannel.kind === "piano") {
-      synth.triggerPiano(now, freqHz, 0.35, 0.8 * vol, rev);
-    } else if (selectedChannel.kind === "guitar") {
-      synth.triggerGuitar(now, freqHz, 0.45, 0.85 * vol, rev);
-    } else if (selectedChannel.kind === "bass") {
-      synth.triggerBass(
-        selectedChannel.instrumentId ?? "sub-bass",
-        now,
-        freqHz,
-        0.45,
-        0.9 * vol,
-        rev,
-      );
-    } else if (selectedChannel.kind === "melodic") {
-      synth.triggerMelodic(
-        selectedChannel.instrumentId ?? selectedChannel.id,
-        now,
-        freqHz,
-        0.4,
-        0.85 * vol,
-        rev,
-      );
-    } else {
-      synth.triggerSynthNote(now, freqHz, 0.35, 0.8 * vol, rev);
+    if (isSampledInstrumentId(instrumentId)) {
+      const dest = mixer.getInsertInput(selectedChannel.mixerTrack ?? 0);
+      const loaded = await sampled.preload(instrumentId, dest);
+      if (!loaded) return;
+      sampled.triggerNote(instrumentId, dest, audioCtx.currentTime, midi, 0.45, 0.85 * vol, rev);
+      return;
     }
+
+    const now = audioCtx.currentTime;
+    const freqHz = midiToFrequency(midi);
+    const insertTarget =
+      (selectedChannel.mixerTrack ?? 0) > 0
+        ? mixer.getInsertInput(selectedChannel.mixerTrack!)
+        : null;
+
+    synth.withTargetOutput(insertTarget, () => {
+      if (selectedChannel.kind === "piano") {
+        synth.triggerPiano(now, freqHz, 0.35, 0.8 * vol, rev);
+      } else if (selectedChannel.kind === "guitar") {
+        synth.triggerGuitar(now, freqHz, 0.45, 0.85 * vol, rev);
+      } else if (selectedChannel.kind === "bass") {
+        synth.triggerBass(
+          selectedChannel.instrumentId ?? "sub-bass",
+          now,
+          freqHz,
+          0.45,
+          0.9 * vol,
+          rev,
+        );
+      } else if (selectedChannel.kind === "melodic") {
+        synth.triggerMelodic(
+          instrumentId,
+          now,
+          freqHz,
+          0.4,
+          0.85 * vol,
+          rev,
+        );
+      } else {
+        synth.triggerSynthNote(now, freqHz, 0.35, 0.8 * vol, rev);
+      }
+    });
   };
 
   const totalSteps = Math.max(16, activePattern?.lengthSteps ?? 16);

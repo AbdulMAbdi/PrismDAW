@@ -1,8 +1,10 @@
 "use client";
 
-import { useRef, useState, type DragEvent, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type WheelEvent } from "react";
 import {
   isMelodicChannel,
+  isPercussionChannel,
+  isSampledInstrumentId,
   MIXER_INSERT_COUNT,
   PIANO_ROLL_MAX_MIDI,
   PIANO_ROLL_MIN_MIDI,
@@ -12,7 +14,11 @@ import {
 import type { Channel } from "@prismdaw/shared";
 import { InstrumentPickerPopover } from "@/components/daw/InstrumentPickerPopover";
 import { getChannelSortRank } from "@/lib/channelOrder";
-import { getAudioEngine } from "@/audio/engineSingleton";
+import {
+  getAudioEngine,
+  getSampledInstrumentStatus,
+  subscribeSampledStatus,
+} from "@/audio/engineSingleton";
 import { midiToFrequency } from "@/audio/synthEngine";
 import { useJamStore } from "@/store/useJamStore";
 
@@ -68,8 +74,15 @@ export function ChannelRack() {
   const [settingsChannelId, setSettingsChannelId] = useState<string | null>(null);
   const [draggedChannelId, setDraggedChannelId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
+  const [, setSampledStatusTick] = useState(0);
   const leftRailRef = useRef<HTMLDivElement | null>(null);
   const rightGridRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return subscribeSampledStatus(() => {
+      setSampledStatusTick((n) => n + 1);
+    });
+  }, []);
 
   const handleRightGridScroll = () => {
     if (leftRailRef.current && rightGridRef.current) {
@@ -114,15 +127,31 @@ export function ChannelRack() {
   const patternChannels = resolvePatternChannels(activePattern, channels);
 
   const handlePreviewChannel = async (channel: Channel) => {
-    const { audioCtx, synth, mixer } = getAudioEngine();
+    const { audioCtx, synth, mixer, sampled } = getAudioEngine();
     if (audioCtx.state === "suspended") {
       await audioCtx.resume();
     }
 
-    const now = audioCtx.currentTime;
-    const c4Hz = midiToFrequency(60);
     const vol = resolveChannelPatternVolume(activePattern, channel);
     const rev = activePattern.reverbByChannel?.[channel.id] ?? 0;
+    const instrumentId = channel.instrumentId ?? channel.id;
+
+    if (isSampledInstrumentId(instrumentId)) {
+      const dest = mixer.getInsertInput(channel.mixerTrack ?? 0);
+      const loaded = await sampled.preload(instrumentId, dest);
+      if (!loaded) return;
+      const playTime = audioCtx.currentTime;
+      if (isPercussionChannel(channel)) {
+        sampled.triggerDrumHit(instrumentId, dest, playTime, 0.9 * vol, rev);
+      } else {
+        const midi = channel.kind === "bass" ? 36 : 60;
+        sampled.triggerNote(instrumentId, dest, playTime, midi, 0.45, 0.85 * vol, rev);
+      }
+      return;
+    }
+
+    const now = audioCtx.currentTime;
+    const c4Hz = midiToFrequency(60);
     const insertTarget =
       (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
 
@@ -131,7 +160,7 @@ export function ChannelRack() {
       else if (channel.kind === "snare") synth.triggerSnare(now, 0.9 * vol, rev);
       else if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9 * vol, rev);
       else if (channel.kind === "percussion") {
-        synth.triggerPercussion(channel.instrumentId ?? channel.id, now, 0.9 * vol, rev);
+        synth.triggerPercussion(instrumentId, now, 0.9 * vol, rev);
       } else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
       else if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85 * vol, rev);
       else if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85 * vol, rev);
@@ -139,7 +168,7 @@ export function ChannelRack() {
         const c2Hz = midiToFrequency(36);
         synth.triggerBass(channel.instrumentId ?? "sub-bass", now, c2Hz, 0.5, 0.9 * vol, rev);
       } else if (channel.kind === "melodic") {
-        synth.triggerMelodic(channel.instrumentId ?? channel.id, now, c4Hz, 0.45, 0.85 * vol, rev);
+        synth.triggerMelodic(instrumentId, now, c4Hz, 0.45, 0.85 * vol, rev);
       } else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
     });
   };
@@ -359,15 +388,28 @@ export function ChannelRack() {
                   {/* Instrument Name + Color Dot (Audition Button) */}
                   <button
                     type="button"
-                    title={`${channel.name} (click to audition)`}
+                    title={
+                      isSampledInstrumentId(channel.instrumentId ?? channel.id) &&
+                      getSampledInstrumentStatus(channel.instrumentId ?? channel.id) === "loading"
+                        ? `${channel.name} — loading samples...`
+                        : `${channel.name} (click to audition)`
+                    }
                     onClick={() => void handlePreviewChannel(channel)}
                     className="flex h-9 min-w-0 flex-1 items-center justify-between gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 text-left text-[11px] font-semibold text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-control-hover)] md:w-[132px] md:flex-none md:px-2.5 md:text-xs"
                   >
                     <span className="truncate">{channel.name}</span>
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/20"
-                      style={{ backgroundColor: channel.color }}
-                    />
+                    {isSampledInstrumentId(channel.instrumentId ?? channel.id) &&
+                    getSampledInstrumentStatus(channel.instrumentId ?? channel.id) === "loading" ? (
+                      <span
+                        aria-label={`Loading ${channel.name} samples`}
+                        className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-[var(--accent-primary)]/30 border-t-[var(--accent-primary)]"
+                      />
+                    ) : (
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/20"
+                        style={{ backgroundColor: channel.color }}
+                      />
+                    )}
                   </button>
 
                   {/* Desktop-Only Inline Volume */}

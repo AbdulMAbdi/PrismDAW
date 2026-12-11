@@ -476,6 +476,24 @@ export class SynthEngine {
       case "arp-pluck":
         this.triggerArpPluck(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
+      case "fm-marimba":
+        this.triggerFmMarimba(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "lofi-keys":
+        this.triggerLofiKeys(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "supersaw-lead":
+        this.triggerSupersawLead(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "synth-brass":
+        this.triggerSynthBrass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "fm-bell-pluck":
+        this.triggerFmBellPluck(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "choir-pad":
+        this.triggerChoirPad(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
       default:
         this.triggerMelodicFallback(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
@@ -1161,6 +1179,18 @@ export class SynthEngine {
       case "shaker":
         this.triggerShaker(safeTime, safeVelocity, safeReverb);
         break;
+      case "crash-cymbal":
+        this.triggerCrashCymbal(safeTime, safeVelocity, safeReverb);
+        break;
+      case "finger-snap":
+        this.triggerFingerSnap(safeTime, safeVelocity, safeReverb);
+        break;
+      case "conga-808":
+        this.triggerConga808(safeTime, safeVelocity, safeReverb);
+        break;
+      case "woodblock":
+        this.triggerWoodblock(safeTime, safeVelocity, safeReverb);
+        break;
       default:
         this.triggerPercussionFallback(safeTime, safeVelocity, safeReverb);
         break;
@@ -1549,6 +1579,12 @@ export class SynthEngine {
         break;
       case "dub-bass":
         this.triggerDubBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "glide-808":
+        this.triggerGlide808(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
+        break;
+      case "fm-slap-bass":
+        this.triggerFmSlapBass(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
         break;
       default:
         this.triggerBassSineFallback(safeTime, safeFreq, safeDuration, safeVelocity, safeReverb);
@@ -2207,5 +2243,622 @@ export class SynthEngine {
 
     this.guitarBufferCache.set(cacheKey, audioBuffer);
     return audioBuffer;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase B: Expanded Zero-Latency Procedural Voices
+  // ---------------------------------------------------------------------------
+
+  private triggerCrashCymbal(time: number, velocity: number, reverbSend: number): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const stopTime = time + 1.4;
+
+    const sumGain = this.ctx.createGain();
+    sumGain.gain.setValueAtTime(1, time);
+
+    // Metallic inharmonic square bank
+    const metallicFreqs = [305, 412, 543, 681, 822, 1015];
+    const bankGain = this.ctx.createGain();
+    bankGain.gain.setValueAtTime(0.07, time);
+    for (const freq of metallicFreqs) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(freq, time);
+      osc.connect(bankGain);
+      osc.start(time);
+      osc.stop(stopTime + 0.02);
+    }
+
+    const metalBp = this.ctx.createBiquadFilter();
+    metalBp.type = "bandpass";
+    metalBp.frequency.setValueAtTime(6200, time);
+    metalBp.Q.setValueAtTime(1.4, time);
+    bankGain.connect(metalBp);
+    metalBp.connect(sumGain);
+
+    // Shimmering highpass noise wash
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+
+    const noiseHp = this.ctx.createBiquadFilter();
+    noiseHp.type = "highpass";
+    noiseHp.frequency.setValueAtTime(5200, time);
+
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.65, time);
+
+    noise.connect(noiseHp);
+    noiseHp.connect(noiseGain);
+    noiseGain.connect(sumGain);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.42);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.004);
+    ampGain.gain.exponentialRampToValueAtTime(0.0008, stopTime);
+
+    sumGain.connect(ampGain);
+    this.routeWithPan(ampGain, -0.18, time, reverbSend);
+
+    noise.start(time, Math.random() * 0.4);
+    noise.stop(stopTime + 0.02);
+  }
+
+  private triggerFingerSnap(time: number, velocity: number, reverbSend: number): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+
+    const bursts = [
+      { offset: 0, amp: 0.42, decay: 0.032 },
+      { offset: 0.014, amp: 0.62, decay: 0.075 },
+    ];
+
+    for (const burst of bursts) {
+      const t0 = time + burst.offset;
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      noise.loop = true;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(2150, t0);
+      bp.Q.setValueAtTime(3.2, t0);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(safeVel * burst.amp, t0 + 0.0015);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t0 + burst.decay);
+
+      noise.connect(bp);
+      bp.connect(gain);
+      this.routeWithPan(gain, 0.12, t0, reverbSend);
+
+      noise.start(t0, Math.random() * 0.4);
+      noise.stop(t0 + burst.decay + 0.01);
+    }
+
+    // Crisp woody finger transient click
+    const clickOsc = this.ctx.createOscillator();
+    clickOsc.type = "triangle";
+    clickOsc.frequency.setValueAtTime(1650, time + 0.012);
+    clickOsc.frequency.exponentialRampToValueAtTime(920, time + 0.042);
+
+    const clickGain = this.ctx.createGain();
+    clickGain.gain.setValueAtTime(0.0001, time + 0.012);
+    clickGain.gain.linearRampToValueAtTime(safeVel * 0.24, time + 0.014);
+    clickGain.gain.exponentialRampToValueAtTime(0.0005, time + 0.055);
+
+    clickOsc.connect(clickGain);
+    this.routeWithPan(clickGain, 0.12, time + 0.012, reverbSend);
+    clickOsc.start(time + 0.012);
+    clickOsc.stop(time + 0.06);
+  }
+
+  private triggerConga808(time: number, velocity: number, reverbSend: number): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const stopTime = time + 0.22;
+
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = "sine";
+    bodyOsc.frequency.setValueAtTime(360, time);
+    bodyOsc.frequency.exponentialRampToValueAtTime(225, time + 0.045);
+
+    const overtoneOsc = this.ctx.createOscillator();
+    overtoneOsc.type = "triangle";
+    overtoneOsc.frequency.setValueAtTime(540, time);
+    overtoneOsc.frequency.exponentialRampToValueAtTime(338, time + 0.035);
+
+    const overtoneGain = this.ctx.createGain();
+    overtoneGain.gain.setValueAtTime(0.22, time);
+
+    const ampGain = this.ctx.createGain();
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(safeVel * 0.56, time + 0.002);
+    ampGain.gain.exponentialRampToValueAtTime(0.0008, stopTime);
+
+    bodyOsc.connect(ampGain);
+    overtoneOsc.connect(overtoneGain);
+    overtoneGain.connect(ampGain);
+    this.routeWithPan(ampGain, -0.14, time, reverbSend);
+
+    bodyOsc.start(time);
+    overtoneOsc.start(time);
+    bodyOsc.stop(stopTime + 0.01);
+    overtoneOsc.stop(stopTime + 0.01);
+  }
+
+  private triggerWoodblock(time: number, velocity: number, reverbSend: number): void {
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const stopTime = time + 0.075;
+
+    const fundOsc = this.ctx.createOscillator();
+    fundOsc.type = "sine";
+    fundOsc.frequency.setValueAtTime(920, time);
+    fundOsc.frequency.exponentialRampToValueAtTime(840, time + 0.025);
+
+    const ringOsc = this.ctx.createOscillator();
+    ringOsc.type = "triangle";
+    ringOsc.frequency.setValueAtTime(1480, time);
+
+    const ringGain = this.ctx.createGain();
+    ringGain.gain.setValueAtTime(0.32, time);
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(1120, time);
+    bp.Q.setValueAtTime(4.2, time);
+
+    const ampGain = this.ctx.createGain();
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(safeVel * 0.52, time + 0.0015);
+    ampGain.gain.exponentialRampToValueAtTime(0.0008, stopTime);
+
+    fundOsc.connect(bp);
+    ringOsc.connect(ringGain);
+    ringGain.connect(bp);
+    bp.connect(ampGain);
+    this.routeWithPan(ampGain, 0.16, time, reverbSend);
+
+    fundOsc.start(time);
+    ringOsc.start(time);
+    fundOsc.stop(stopTime + 0.01);
+    ringOsc.stop(stopTime + 0.01);
+  }
+
+  private triggerFmMarimba(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(55, Math.min(freqHz, 3500));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const decaySec = Math.max(0.18, Math.min(0.65, durationSec * 0.95));
+    const stopTime = time + decaySec + 0.06;
+
+    const carrier = this.ctx.createOscillator();
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(safeFreq, time);
+
+    // Classic marimba 4th-harmonic wooden mallet strike
+    const mod = this.ctx.createOscillator();
+    mod.type = "sine";
+    mod.frequency.setValueAtTime(safeFreq * 4, time);
+
+    const modGain = this.ctx.createGain();
+    modGain.gain.setValueAtTime(safeFreq * (1.2 + safeVel * 1.4), time);
+    modGain.gain.exponentialRampToValueAtTime(0.01, time + 0.042);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.3);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.002);
+    ampGain.gain.exponentialRampToValueAtTime(0.0005, stopTime);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(ampGain);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.18);
+
+    carrier.start(time);
+    mod.start(time);
+    carrier.stop(stopTime + 0.01);
+    mod.stop(stopTime + 0.01);
+  }
+
+  private triggerLofiKeys(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(45, Math.min(freqHz, 3200));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.08, durationSec);
+    const attackSec = 0.009;
+    const releaseSec = 0.16;
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const oscA = this.ctx.createOscillator();
+    oscA.type = "triangle";
+    oscA.frequency.setValueAtTime(safeFreq, time);
+    oscA.detune.setValueAtTime(-5, time);
+
+    const oscB = this.ctx.createOscillator();
+    oscB.type = "sine";
+    oscB.frequency.setValueAtTime(safeFreq, time);
+    oscB.detune.setValueAtTime(5, time);
+
+    // Gentle tape pitch warble LFO
+    const lfo = this.ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(4.6, time);
+    const lfoGain = this.ctx.createGain();
+    lfoGain.gain.setValueAtTime(7, time); // ±7 cents
+    lfo.connect(lfoGain);
+    lfoGain.connect(oscA.detune);
+    lfoGain.connect(oscB.detune);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(1400 + safeVel * 1100, time);
+    filter.Q.setValueAtTime(1.1, time);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.25);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain * 0.58), sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0004, stopTime);
+
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.16);
+
+    oscA.start(time);
+    oscB.start(time);
+    lfo.start(time);
+    oscA.stop(stopTime + 0.01);
+    oscB.stop(stopTime + 0.01);
+    lfo.stop(stopTime + 0.01);
+  }
+
+  private triggerSupersawLead(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(45, Math.min(freqHz, 3500));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.06, durationSec);
+    const attackSec = 0.006;
+    const releaseSec = 0.12;
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    const peakCutoff = Math.min(9500, Math.max(1800, safeFreq * (6 + safeVel * 4)));
+    const sustainCutoff = Math.min(peakCutoff * 0.7, Math.max(900, safeFreq * 3));
+    filter.frequency.setValueAtTime(Math.max(450, sustainCutoff * 0.8), time);
+    filter.frequency.linearRampToValueAtTime(peakCutoff, time + attackSec);
+    filter.frequency.exponentialRampToValueAtTime(sustainCutoff, time + Math.min(0.18, safeDuration));
+    filter.Q.setValueAtTime(1.6, time);
+
+    const detunes = [-14, -5, 5, 14];
+    const pans = [-0.36, -0.14, 0.14, 0.36];
+    const voiceGainVal = 0.25;
+
+    const canPan = typeof this.ctx.createStereoPanner === "function";
+    for (let i = 0; i < detunes.length; i++) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(safeFreq, time);
+      osc.detune.setValueAtTime(detunes[i]!, time);
+
+      const vGain = this.ctx.createGain();
+      vGain.gain.setValueAtTime(voiceGainVal, time);
+      osc.connect(vGain);
+
+      if (canPan) {
+        const panner = this.ctx.createStereoPanner();
+        panner.pan.setValueAtTime(pans[i]!, time);
+        vGain.connect(panner);
+        panner.connect(filter);
+      } else {
+        vGain.connect(filter);
+      }
+
+      osc.start(time);
+      osc.stop(stopTime + 0.01);
+    }
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.26);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0004, stopTime);
+
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+  }
+
+  private triggerSynthBrass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(45, Math.min(freqHz, 3200));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.08, durationSec);
+    const attackSec = Math.min(0.048, safeDuration * 0.4);
+    const releaseSec = 0.16;
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const sawA = this.ctx.createOscillator();
+    sawA.type = "sawtooth";
+    sawA.frequency.setValueAtTime(safeFreq, time);
+    sawA.detune.setValueAtTime(-6, time);
+
+    const sawB = this.ctx.createOscillator();
+    sawB.type = "sawtooth";
+    sawB.frequency.setValueAtTime(safeFreq, time);
+    sawB.detune.setValueAtTime(6, time);
+
+    const subTri = this.ctx.createOscillator();
+    subTri.type = "triangle";
+    subTri.frequency.setValueAtTime(safeFreq * 0.5, time);
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.28, time);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    const startCutoff = Math.max(280, safeFreq * 1.4);
+    const peakCutoff = Math.min(5200, Math.max(1400, safeFreq * (4.5 + safeVel * 3.5)));
+    const sustainCutoff = Math.min(peakCutoff * 0.65, Math.max(800, safeFreq * 2.6));
+    filter.Q.setValueAtTime(1.8, time);
+    filter.frequency.setValueAtTime(startCutoff, time);
+    filter.frequency.exponentialRampToValueAtTime(peakCutoff, time + attackSec + 0.025);
+    filter.frequency.exponentialRampToValueAtTime(sustainCutoff, sustainEnd);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.25);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain * 0.9, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0004, stopTime);
+
+    sawA.connect(filter);
+    sawB.connect(filter);
+    subTri.connect(subGain);
+    subGain.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.14);
+
+    sawA.start(time);
+    sawB.start(time);
+    subTri.start(time);
+    sawA.stop(stopTime + 0.01);
+    sawB.stop(stopTime + 0.01);
+    subTri.stop(stopTime + 0.01);
+  }
+
+  private triggerFmBellPluck(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(65, Math.min(freqHz, 4000));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const tailSec = Math.max(0.35, Math.min(1.2, durationSec + 0.35));
+    const stopTime = time + tailSec;
+
+    const carrier = this.ctx.createOscillator();
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(safeFreq, time);
+
+    // Inharmonic bell ratio (2.756x) for glassy crystalline attack
+    const mod = this.ctx.createOscillator();
+    mod.type = "sine";
+    mod.frequency.setValueAtTime(safeFreq * 2.756, time);
+
+    const modGain = this.ctx.createGain();
+    modGain.gain.setValueAtTime(safeFreq * (1.8 + safeVel * 2.0), time);
+    modGain.gain.exponentialRampToValueAtTime(0.01, time + Math.min(0.28, tailSec * 0.5));
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.25);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.002);
+    ampGain.gain.exponentialRampToValueAtTime(0.0004, stopTime);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(ampGain);
+    this.routeWithPitchPan(ampGain, safeFreq, time, reverbSend, 0.22);
+
+    carrier.start(time);
+    mod.start(time);
+    carrier.stop(stopTime + 0.01);
+    mod.stop(stopTime + 0.01);
+  }
+
+  private triggerChoirPad(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(55, Math.min(freqHz, 3000));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.12, durationSec);
+    const attackSec = Math.min(0.12, safeDuration * 0.45);
+    const releaseSec = Math.max(0.18, Math.min(0.36, safeDuration * 0.5));
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const sawL = this.ctx.createOscillator();
+    sawL.type = "sawtooth";
+    sawL.frequency.setValueAtTime(safeFreq, time);
+    sawL.detune.setValueAtTime(-4, time);
+
+    const sawR = this.ctx.createOscillator();
+    sawR.type = "sawtooth";
+    sawR.frequency.setValueAtTime(safeFreq, time);
+    sawR.detune.setValueAtTime(4, time);
+
+    const sourceBus = this.ctx.createGain();
+    sourceBus.gain.setValueAtTime(0.42, time);
+    sawL.connect(sourceBus);
+    sawR.connect(sourceBus);
+
+    // Parallel vowel formant filters ("Ah/Ooh")
+    const formants = [
+      { freq: 600, q: 4.5, gain: 0.7 },
+      { freq: 1050, q: 5.5, gain: 0.55 },
+      { freq: 2450, q: 6.0, gain: 0.35 },
+    ];
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.32);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + attackSec);
+    ampGain.gain.setValueAtTime(peakGain, sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0004, stopTime);
+
+    for (const f of formants) {
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(f.freq, time);
+      bp.Q.setValueAtTime(f.q, time);
+
+      const fGain = this.ctx.createGain();
+      fGain.gain.setValueAtTime(f.gain, time);
+
+      sourceBus.connect(bp);
+      bp.connect(fGain);
+      fGain.connect(ampGain);
+    }
+
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    sawL.start(time);
+    sawR.start(time);
+    sawL.stop(stopTime + 0.01);
+    sawR.stop(stopTime + 0.01);
+  }
+
+  private triggerGlide808(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(28, Math.min(freqHz, 320));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.12, durationSec);
+    const releaseSec = 0.12;
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = "sine";
+    // Signature 808 punchy pitch glide from ~2.1x down to fundamental
+    osc.frequency.setValueAtTime(safeFreq * 2.15, time);
+    osc.frequency.exponentialRampToValueAtTime(safeFreq, time + 0.055);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(Math.max(220, safeFreq * 4.5), time);
+    filter.Q.setValueAtTime(0.8, time);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.48);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.003);
+    ampGain.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain * 0.72), sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0005, stopTime);
+
+    if (typeof this.ctx.createWaveShaper === "function") {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.getOrCreateSubSaturationCurve();
+      shaper.oversample = "2x";
+      osc.connect(shaper);
+      shaper.connect(filter);
+    } else {
+      osc.connect(filter);
+    }
+
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    osc.start(time);
+    osc.stop(stopTime + 0.01);
+  }
+
+  private triggerFmSlapBass(
+    time: number,
+    freqHz: number,
+    durationSec: number,
+    velocity: number,
+    reverbSend: number,
+  ): void {
+    const safeFreq = Math.max(28, Math.min(freqHz, 440));
+    const safeVel = Math.max(0.05, Math.min(1, velocity));
+    const safeDuration = Math.max(0.06, durationSec);
+    const releaseSec = 0.065;
+    const sustainEnd = time + safeDuration;
+    const stopTime = sustainEnd + releaseSec;
+
+    const carrier = this.ctx.createOscillator();
+    carrier.type = "triangle";
+    carrier.frequency.setValueAtTime(safeFreq, time);
+
+    // Punchy FM slap transient
+    const mod = this.ctx.createOscillator();
+    mod.type = "sine";
+    mod.frequency.setValueAtTime(safeFreq * 2, time);
+
+    const modGain = this.ctx.createGain();
+    modGain.gain.setValueAtTime(safeFreq * (2.6 + safeVel * 2.2), time);
+    modGain.gain.exponentialRampToValueAtTime(safeFreq * 0.15, time + 0.055);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.Q.setValueAtTime(2.2, time);
+    filter.frequency.setValueAtTime(Math.min(3400, safeFreq * 18), time);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(280, safeFreq * 3.8), time + 0.09);
+
+    const ampGain = this.ctx.createGain();
+    const peakGain = Math.max(0.001, safeVel * 0.46);
+    ampGain.gain.setValueAtTime(0.0001, time);
+    ampGain.gain.linearRampToValueAtTime(peakGain, time + 0.002);
+    ampGain.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain * 0.55), sustainEnd);
+    ampGain.gain.exponentialRampToValueAtTime(0.0005, stopTime);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(filter);
+    filter.connect(ampGain);
+    this.routeWithReverbSend(ampGain, reverbSend);
+
+    carrier.start(time);
+    mod.start(time);
+    carrier.stop(stopTime + 0.01);
+    mod.stop(stopTime + 0.01);
   }
 }

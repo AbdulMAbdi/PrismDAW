@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   isMelodicChannel,
   isPercussionChannel,
+  isSampledInstrumentId,
   PIANO_ROLL_MIN_STEP_SIZE,
   resolveChannelPatternVolume,
   resolvePatternChannels,
@@ -14,7 +15,8 @@ import {
 import type { Channel, Pattern, SharedPreviewSnapshot } from "@prismdaw/shared";
 import { AudioAnalyser } from "@/audio/analyser";
 import { MixerEngine } from "@/audio/mixerEngine";
-import { renderProjectToWav } from "@/audio/offlineRenderer";
+import { renderProjectToWav, type OfflineRenderStatus } from "@/audio/offlineRenderer";
+import { SampledInstrumentEngine } from "@/audio/sampledInstrumentEngine";
 import { LookaheadScheduler, secondsPerSixteenth } from "@/audio/scheduler";
 import { midiToFrequency, SynthEngine } from "@/audio/synthEngine";
 import { PrismLogo } from "@/components/PrismLogo";
@@ -27,6 +29,7 @@ interface SharedPreviewPlayerProps {
 function schedulePreviewPatternAtStep(
   synth: SynthEngine,
   mixer: MixerEngine,
+  sampled: SampledInstrumentEngine,
   pattern: Pattern,
   stepInPattern: number,
   eventTime: number,
@@ -46,20 +49,27 @@ function schedulePreviewPatternAtStep(
     if (!isAudible(channel)) continue;
     const channelVolume = resolveChannelPatternVolume(pattern, channel);
     const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
+    const instrumentId = channel.instrumentId ?? channel.id;
     const insertTarget =
       (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
+    const sampledDest = mixer.getInsertInput(channel.mixerTrack ?? 0);
 
     if (isPercussionChannel(channel)) {
       const step = pattern.stepsByChannel[channel.id]?.[stepInPattern];
       if (!step?.active) continue;
       const velocity = step.velocity * channelVolume;
 
+      if (isSampledInstrumentId(instrumentId)) {
+        sampled.triggerDrumHit(instrumentId, sampledDest, eventTime, velocity, reverbSend);
+        continue;
+      }
+
       synth.withTargetOutput(insertTarget, () => {
         if (channel.kind === "kick") synth.triggerKick(eventTime, velocity, reverbSend);
         else if (channel.kind === "snare") synth.triggerSnare(eventTime, velocity, reverbSend);
         else if (channel.kind === "hihat") synth.triggerHiHat(eventTime, velocity, reverbSend);
         else {
-          synth.triggerPercussion(channel.instrumentId ?? channel.id, eventTime, velocity, reverbSend);
+          synth.triggerPercussion(instrumentId, eventTime, velocity, reverbSend);
         }
       });
       continue;
@@ -79,6 +89,19 @@ function schedulePreviewPatternAtStep(
           sustainMultiplier;
         const velocity = note.velocity * channelVolume;
 
+        if (isSampledInstrumentId(instrumentId)) {
+          sampled.triggerNote(
+            instrumentId,
+            sampledDest,
+            playTime,
+            note.midi,
+            durationSec,
+            velocity,
+            reverbSend,
+          );
+          continue;
+        }
+
         synth.withTargetOutput(insertTarget, () => {
           if (channel.kind === "piano") {
             synth.triggerPiano(playTime, freqHz, durationSec, velocity, reverbSend);
@@ -95,7 +118,7 @@ function schedulePreviewPatternAtStep(
             );
           } else if (channel.kind === "melodic") {
             synth.triggerMelodic(
-              channel.instrumentId ?? channel.id,
+              instrumentId,
               playTime,
               freqHz,
               durationSec,
@@ -161,12 +184,36 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
   );
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [isExportingWav, setIsExportingWav] = useState(false);
+  const [exportRenderStatus, setExportRenderStatus] = useState<OfflineRenderStatus | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const sampledRoutesInSnapshot = useMemo(() => {
+    const routes: Array<{ instrumentId: string; mixerTrack: number }> = [];
+    const seen = new Set<string>();
+    for (const pat of Object.values(snapshot.patterns)) {
+      const chs = resolvePatternChannels(pat);
+      for (const ch of Object.values(chs)) {
+        const instrumentId = ch.instrumentId ?? ch.id;
+        if (!isSampledInstrumentId(instrumentId)) continue;
+        const mixerTrack = ch.mixerTrack ?? 0;
+        const key = `${instrumentId}:${mixerTrack}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        routes.push({ instrumentId, mixerTrack });
+      }
+    }
+    return routes;
+  }, [snapshot.patterns]);
+
+  const [isLoadingSamples, setIsLoadingSamples] = useState(sampledRoutesInSnapshot.length > 0);
 
   // Refs synced for the LookaheadScheduler callback
   const audioCtxRef = useRef<AudioContext | null>(null);
   const synthRef = useRef<SynthEngine | null>(null);
+  const mixerRef = useRef<MixerEngine | null>(null);
+  const sampledRef = useRef<SampledInstrumentEngine | null>(null);
+  const preloadPromiseRef = useRef<Promise<void> | null>(null);
   const analyserRef = useRef<AudioAnalyser | null>(null);
   const schedulerRef = useRef<LookaheadScheduler | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -223,11 +270,16 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
     setExportError(null);
     try {
       const roomSnapshot = sharedPreviewToRoomSnapshot(snapshot);
-      const wavBlob = await renderProjectToWav(roomSnapshot, {
-        scope: hasSongClips ? "song" : "pattern",
-        sampleRate: 48000,
-        bitDepth: 24,
-      });
+      const wavBlob = await renderProjectToWav(
+        roomSnapshot,
+        {
+          scope: hasSongClips ? "song" : "pattern",
+          sampleRate: 48000,
+          bitDepth: 24,
+        },
+        undefined,
+        (status) => setExportRenderStatus(status),
+      );
       const filename = `${exportBaseFilename}.wav`;
       const url = URL.createObjectURL(wavBlob);
       const anchor = document.createElement("a");
@@ -242,6 +294,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
       setExportError(err instanceof Error ? err.message : "Failed to render .wav file.");
     } finally {
       setIsExportingWav(false);
+      setExportRenderStatus(null);
     }
   };
 
@@ -283,6 +336,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
 
   const stopPlayback = useCallback((resetPosition = false) => {
     schedulerRef.current?.stop();
+    sampledRef.current?.stopAll();
     visualQueueRef.current.length = 0;
     setIsPlaying(false);
     if (resetPosition) {
@@ -292,10 +346,19 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
   }, []);
 
   const ensureAudioEngine = useCallback(() => {
-    if (audioCtxRef.current && synthRef.current && analyserRef.current && schedulerRef.current) {
+    if (
+      audioCtxRef.current &&
+      synthRef.current &&
+      mixerRef.current &&
+      sampledRef.current &&
+      analyserRef.current &&
+      schedulerRef.current
+    ) {
       return {
         ctx: audioCtxRef.current,
         synth: synthRef.current,
+        mixer: mixerRef.current,
+        sampled: sampledRef.current,
         scheduler: schedulerRef.current,
       };
     }
@@ -305,6 +368,9 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
     mixer.applyState(snapshot.mixer, snapshot.bpm);
     const synth = new SynthEngine(ctx, mixer.getInsertInput(0));
     synth.masterGain.gain.setValueAtTime(masterVolume * 0.9, ctx.currentTime);
+    const sampled = new SampledInstrumentEngine(ctx, {
+      reverbConvolver: synth.reverbConvolver,
+    });
     const analyser = new AudioAnalyser();
     analyser.attachAnalyser(mixer.getMasterAnalyser() ?? synth.analyser);
 
@@ -330,7 +396,15 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           }
 
           const localStep = stepCounterRef.current % patternLen;
-          schedulePreviewPatternAtStep(synth, mixer, pattern, localStep, event.time, stepDurationSec);
+          schedulePreviewPatternAtStep(
+            synth,
+            mixer,
+            sampled,
+            pattern,
+            localStep,
+            event.time,
+            stepDurationSec,
+          );
           visualQueueRef.current.push({ time: event.time, step: localStep });
           stepCounterRef.current += 1;
           return;
@@ -358,7 +432,15 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           if (!pattern) continue;
           const patternLen = Math.max(16, pattern.lengthSteps || 16);
           const localStep = (((effectiveStep - clip.startBar * 16) % patternLen) + patternLen) % patternLen;
-          schedulePreviewPatternAtStep(synth, mixer, pattern, localStep, event.time, stepDurationSec);
+          schedulePreviewPatternAtStep(
+            synth,
+            mixer,
+            sampled,
+            pattern,
+            localStep,
+            event.time,
+            stepDurationSec,
+          );
         }
 
         visualQueueRef.current.push({ time: event.time, step: effectiveStep });
@@ -370,21 +452,75 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
 
     audioCtxRef.current = ctx;
     synthRef.current = synth;
+    mixerRef.current = mixer;
+    sampledRef.current = sampled;
     analyserRef.current = analyser;
     schedulerRef.current = scheduler;
 
-    return { ctx, synth, scheduler };
+    return { ctx, synth, mixer, sampled, scheduler };
   }, [masterVolume, snapshot.bpm, snapshot.mixer, snapshot.patterns, snapshot.songGrid, totalSongSteps]);
 
+  // Preload any sampled instruments referenced in this shared preview on mount
+  useEffect(() => {
+    if (sampledRoutesInSnapshot.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+
+    try {
+      const { mixer, sampled } = ensureAudioEngine();
+      const preloadAll = Promise.all(
+        sampledRoutesInSnapshot.map((route) =>
+          sampled.preload(route.instrumentId, mixer.getInsertInput(route.mixerTrack)),
+        ),
+      ).then(() => {
+        if (!cancelled) {
+          setIsLoadingSamples(false);
+        }
+      });
+      preloadPromiseRef.current = preloadAll;
+    } catch {
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          setIsLoadingSamples(false);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ensureAudioEngine, sampledRoutesInSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      sampledRef.current?.disposeAll();
+    };
+  }, []);
+
   const startPlayback = useCallback(async () => {
-    const { ctx, scheduler } = ensureAudioEngine();
+    const { ctx, mixer, sampled, scheduler } = ensureAudioEngine();
     if (ctx.state === "suspended") {
       await ctx.resume();
+    }
+    if (sampledRoutesInSnapshot.length > 0) {
+      if (!preloadPromiseRef.current) {
+        setIsLoadingSamples(true);
+        preloadPromiseRef.current = Promise.all(
+          sampledRoutesInSnapshot.map((route) =>
+            sampled.preload(route.instrumentId, mixer.getInsertInput(route.mixerTrack)),
+          ),
+        ).then(() => {
+          setIsLoadingSamples(false);
+        });
+      }
+      await preloadPromiseRef.current;
     }
     setHasStartedOnce(true);
     setIsPlaying(true);
     scheduler.start();
-  }, [ensureAudioEngine]);
+  }, [ensureAudioEngine, sampledRoutesInSnapshot]);
 
   const handleTogglePlay = () => {
     if (isPlaying) {
@@ -926,11 +1062,23 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           >
             <button
               type="button"
+              disabled={isLoadingSamples}
               onClick={handleTogglePlay}
-              aria-label={isPlaying ? "Pause Prism preview" : "Play Prism preview"}
-              className="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-black/45 px-6 py-2.5 text-sm font-semibold tracking-wide text-white shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:scale-105 hover:border-white/25 hover:bg-black/60 active:scale-95"
+              aria-label={
+                isLoadingSamples
+                  ? "Loading samples"
+                  : isPlaying
+                    ? "Pause Prism preview"
+                    : "Play Prism preview"
+              }
+              className="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-black/45 px-6 py-2.5 text-sm font-semibold tracking-wide text-white shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:scale-105 hover:border-white/25 hover:bg-black/60 active:scale-95 disabled:cursor-wait disabled:opacity-85"
             >
-              {isPlaying ? (
+              {isLoadingSamples ? (
+                <>
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                  <span>Loading samples...</span>
+                </>
+              ) : isPlaying ? (
                 <>
                   <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
                     <rect x="6" y="5" width="4" height="14" rx="1" />
@@ -959,8 +1107,15 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={isLoadingSamples}
               onClick={handleTogglePlay}
-              aria-label={isPlaying ? "Pause preview" : "Play preview"}
+              aria-label={
+                isLoadingSamples
+                  ? "Loading samples"
+                  : isPlaying
+                    ? "Pause preview"
+                    : "Play preview"
+              }
               style={
                 isPlaying
                   ? {
@@ -972,9 +1127,11 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
                     color: "var(--accent-primary-contrast)",
                   }
               }
-              className="flex h-9 w-10 items-center justify-center rounded-lg font-semibold transition hover:opacity-90"
+              className="flex h-9 w-10 items-center justify-center rounded-lg font-semibold transition hover:opacity-90 disabled:cursor-wait disabled:opacity-70"
             >
-              {isPlaying ? (
+              {isLoadingSamples ? (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-current/30 border-t-current" />
+              ) : isPlaying ? (
                 <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
                   <rect x="6" y="5" width="4" height="14" rx="1" />
                   <rect x="14" y="5" width="4" height="14" rx="1" />
@@ -1076,7 +1233,13 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
                     <path d="m4.75 7.25 3.25 3.25 3.25-3.25" />
                     <path d="M2.5 13h11" />
                   </svg>
-                  <span>{isExportingWav ? "Rendering..." : "Export"}</span>
+                  <span>
+                    {isExportingWav
+                      ? exportRenderStatus === "loading-samples"
+                        ? "Loading samples..."
+                        : "Rendering..."
+                      : "Export"}
+                  </span>
                 </button>
 
                 {isExportMenuOpen ? (
@@ -1092,7 +1255,13 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
                       onClick={() => void handleDownloadWav()}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-control-hover)] disabled:opacity-50"
                     >
-                      <span>{isExportingWav ? "Rendering..." : "Download .wav"}</span>
+                      <span>
+                        {isExportingWav
+                          ? exportRenderStatus === "loading-samples"
+                            ? "Loading samples..."
+                            : "Rendering..."
+                          : "Download .wav"}
+                      </span>
                       <span className="font-mono text-[10px] text-[var(--text-muted)]">
                         24-bit · 48kHz
                       </span>

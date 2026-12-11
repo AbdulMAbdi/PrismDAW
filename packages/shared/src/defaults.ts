@@ -352,8 +352,49 @@ export const INSTRUMENT_CATALOG: readonly InstrumentPreset[] = [
     { id: "fm-bass", label: "FM Bass", kind: "bass", category: "melodic", defaultColor: "#ec4899" },
     { id: "analog-bass", label: "Analog Bass", kind: "bass", category: "melodic", defaultColor: "#f97316" },
     { id: "dub-bass", label: "Dub Bass", kind: "bass", category: "melodic", defaultColor: "#06b6d4" },
-    // TODO(instruments): register additional procedural drum & synth presets here
+    // Phase B: Expanded zero-latency procedural catalog
+    { id: "crash-cymbal", label: "Crash Cymbal", kind: "percussion", category: "percussion", defaultColor: "#fef08a" },
+    { id: "finger-snap", label: "Finger Snap", kind: "percussion", category: "percussion", defaultColor: "#fda4af" },
+    { id: "conga-808", label: "808 Conga", kind: "percussion", category: "percussion", defaultColor: "#fb923c" },
+    { id: "woodblock", label: "Woodblock", kind: "percussion", category: "percussion", defaultColor: "#d97706" },
+    { id: "fm-marimba", label: "FM Marimba", kind: "melodic", category: "melodic", defaultColor: "#f59e0b" },
+    { id: "lofi-keys", label: "Lo-Fi Keys", kind: "melodic", category: "melodic", defaultColor: "#93c5fd" },
+    { id: "supersaw-lead", label: "Supersaw Lead", kind: "melodic", category: "melodic", defaultColor: "#f472b6" },
+    { id: "synth-brass", label: "Synth Brass", kind: "melodic", category: "melodic", defaultColor: "#fbbf24" },
+    { id: "fm-bell-pluck", label: "FM Bell Pluck", kind: "melodic", category: "melodic", defaultColor: "#67e8f9" },
+    { id: "choir-pad", label: "Choir Pad", kind: "melodic", category: "melodic", defaultColor: "#c4b5fd" },
+    { id: "glide-808", label: "Glide 808", kind: "bass", category: "melodic", defaultColor: "#34d399" },
+    { id: "fm-slap-bass", label: "FM Slap Bass", kind: "bass", category: "melodic", defaultColor: "#f43f5e" },
+    // Phase B: Sampled (smplr) instruments
+    { id: "sampled-grand-piano", label: "Grand Piano", kind: "melodic", category: "melodic", defaultColor: "#38bdf8", engine: "sampled" },
+    { id: "sampled-rhodes-ep", label: "Rhodes EP", kind: "melodic", category: "melodic", defaultColor: "#60a5fa", engine: "sampled" },
+    { id: "sampled-wurlitzer-ep", label: "Wurlitzer EP", kind: "melodic", category: "melodic", defaultColor: "#818cf8", engine: "sampled" },
+    { id: "sampled-warm-strings", label: "Warm Strings", kind: "melodic", category: "melodic", defaultColor: "#c084fc", engine: "sampled" },
+    { id: "sampled-solo-cello", label: "Solo Cello", kind: "melodic", category: "melodic", defaultColor: "#a855f7", engine: "sampled" },
+    { id: "sampled-brass-section", label: "Brass Section", kind: "melodic", category: "melodic", defaultColor: "#f59e0b", engine: "sampled" },
+    { id: "sampled-flute", label: "Flute", kind: "melodic", category: "melodic", defaultColor: "#2dd4bf", engine: "sampled" },
+    { id: "sampled-acoustic-steel", label: "Acoustic Steel Guitar", kind: "melodic", category: "melodic", defaultColor: "#fb923c", engine: "sampled" },
+    { id: "sampled-jazz-guitar", label: "Jazz Guitar", kind: "melodic", category: "melodic", defaultColor: "#f97316", engine: "sampled" },
+    { id: "sampled-harp", label: "Orchestral Harp", kind: "melodic", category: "melodic", defaultColor: "#fde047", engine: "sampled" },
+    { id: "sampled-kick-808", label: "Sampled 808 Kick", kind: "percussion", category: "percussion", defaultColor: "#22d3ee", engine: "sampled" },
+    { id: "sampled-snare-808", label: "Sampled 808 Snare", kind: "percussion", category: "percussion", defaultColor: "#f472b6", engine: "sampled" },
+    { id: "sampled-hat-808", label: "Sampled 808 Hat", kind: "percussion", category: "percussion", defaultColor: "#facc15", engine: "sampled" },
+    { id: "sampled-clap-808", label: "Sampled 808 Clap", kind: "percussion", category: "percussion", defaultColor: "#fb7185", engine: "sampled" },
 ];
+
+const INSTRUMENT_PRESET_BY_ID: ReadonlyMap<string, InstrumentPreset> = new Map(
+    INSTRUMENT_CATALOG.map((preset) => [preset.id, preset]),
+);
+
+export function getInstrumentPreset(instrumentId: string | undefined): InstrumentPreset | undefined {
+    if (!instrumentId) return undefined;
+    return INSTRUMENT_PRESET_BY_ID.get(instrumentId);
+}
+
+export function isSampledInstrumentId(instrumentId: string | undefined): boolean {
+    if (!instrumentId) return false;
+    return INSTRUMENT_PRESET_BY_ID.get(instrumentId)?.engine === "sampled";
+}
 
 export function isPercussionChannel(channel: Pick<Channel, "kind"> | undefined): boolean {
     if (!channel) return false;

@@ -1,4 +1,5 @@
 import {
+  isSampledInstrumentId,
   PIANO_ROLL_MIN_STEP_SIZE,
   resolveChannelPatternVolume,
   resolvePatternChannels,
@@ -16,7 +17,11 @@ export interface OfflineBoothRenderInput {
   clips: BoothClip[];
   buffers: ReadonlyMap<string, AudioBuffer>;
 }
+
+export type OfflineRenderStatus = "loading-samples" | "rendering";
+
 import { MixerEngine } from "./mixerEngine";
+import { SampledInstrumentEngine } from "./sampledInstrumentEngine";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import { encodePcmToWav } from "./wavEncoder";
 
@@ -124,6 +129,8 @@ function scheduleMelodicNote(
 function schedulePatternStep(
   engine: SynthEngine,
   mixer: MixerEngine | null,
+  sampled: SampledInstrumentEngine | null,
+  offlineDestination: AudioNode,
   snapshot: RoomSnapshot,
   pattern: Pattern,
   localStep: number,
@@ -146,15 +153,27 @@ function schedulePatternStep(
 
     const channelVolume = resolveChannelPatternVolume(pattern, channel);
     const reverbSend = pattern.reverbByChannel?.[channelId] ?? 0;
+    const instrumentId = channel.instrumentId ?? channel.id;
     const insertTarget =
       mixer && (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
+    const sampledDest = mixer ? mixer.getInsertInput(channel.mixerTrack ?? 0) : offlineDestination;
 
     if (PERCUSSION_CHANNELS.has(channel.kind)) {
       const step = pattern.stepsByChannel[channelId]?.[localStep];
       if (step?.active) {
-        runWithTarget(insertTarget, () => {
-          schedulePercussion(engine, channel, timeSec, step.velocity, channelVolume, reverbSend);
-        });
+        if (isSampledInstrumentId(instrumentId) && sampled) {
+          sampled.triggerDrumHit(
+            instrumentId,
+            sampledDest,
+            timeSec,
+            Math.max(0, Math.min(1, step.velocity * channelVolume)),
+            reverbSend,
+          );
+        } else {
+          runWithTarget(insertTarget, () => {
+            schedulePercussion(engine, channel, timeSec, step.velocity, channelVolume, reverbSend);
+          });
+        }
       }
       continue;
     }
@@ -164,17 +183,31 @@ function schedulePatternStep(
       for (const note of notes) {
         if (note.startStep >= localStep && note.startStep < localStep + 1) {
           const subStepOffsetSec = (note.startStep - localStep) * stepDurationSec;
-          runWithTarget(insertTarget, () => {
-            scheduleMelodicNote(
-              engine,
-              channel,
-              note,
+          if (isSampledInstrumentId(instrumentId) && sampled) {
+            const baseDuration =
+              Math.max(PIANO_ROLL_MIN_STEP_SIZE, note.durationSteps) * stepDurationSec;
+            sampled.triggerNote(
+              instrumentId,
+              sampledDest,
               timeSec + subStepOffsetSec,
-              stepDurationSec,
-              channelVolume,
+              note.midi,
+              baseDuration,
+              Math.max(0, Math.min(1, note.velocity * channelVolume)),
               reverbSend,
             );
-          });
+          } else {
+            runWithTarget(insertTarget, () => {
+              scheduleMelodicNote(
+                engine,
+                channel,
+                note,
+                timeSec + subStepOffsetSec,
+                stepDurationSec,
+                channelVolume,
+                reverbSend,
+              );
+            });
+          }
         }
       }
     }
@@ -185,6 +218,7 @@ export async function renderProjectToWav(
   snapshot: RoomSnapshot,
   options: WavExportOptions,
   booth?: OfflineBoothRenderInput,
+  onStatusChange?: (status: OfflineRenderStatus) => void,
 ): Promise<Blob> {
   if (typeof OfflineAudioContext === "undefined") {
     throw new Error("OfflineAudioContext is not available in this environment.");
@@ -224,81 +258,139 @@ export async function renderProjectToWav(
   }
   const engine = new SynthEngine(offlineCtx, mixer?.getInsertInput(0));
 
-  // 3. Schedule all events onto the offline audio clock
+  // 2b. Preload any sampled (smplr) instruments referenced in the exported patterns
+  const patternsToScan: Pattern[] = [];
   if (options.scope === "pattern") {
-    if (activePattern) {
-      for (let step = 0; step < totalSteps; step += 1) {
-        schedulePatternStep(
-          engine,
-          mixer,
-          snapshot,
-          activePattern,
-          step,
-          step * stepDurationSec,
-          stepDurationSec,
-        );
-      }
-    }
+    if (activePattern) patternsToScan.push(activePattern);
   } else {
-    for (let step = 0; step < totalSteps; step += 1) {
-      const currentBar = Math.floor(step / 16);
-      const timeSec = step * stepDurationSec;
+    const usedIds = new Set(
+      snapshot.songClips
+        .filter((clip) => clip.kind !== "booth" && Boolean(clip.patternId))
+        .map((clip) => clip.patternId!),
+    );
+    for (const pid of usedIds) {
+      const pat = snapshot.patterns[pid];
+      if (pat) patternsToScan.push(pat);
+    }
+  }
 
-      for (const clip of snapshot.songClips) {
-        if (clip.kind === "booth" || !clip.patternId) {
-          continue;
-        }
-        if (currentBar < clip.startBar || currentBar >= clip.startBar + clip.lengthBars) {
-          continue;
-        }
-        const pattern = snapshot.patterns[clip.patternId];
-        if (!pattern) continue;
-
-        const patternLen = Math.max(16, pattern.lengthSteps || 16);
-        const offsetSteps = step - clip.startBar * 16;
-        const localStep = ((offsetSteps % patternLen) + patternLen) % patternLen;
-
-        schedulePatternStep(
-          engine,
-          mixer,
-          snapshot,
-          pattern,
-          localStep,
-          timeSec,
-          stepDurationSec,
-        );
+  const sampledRoutes = new Map<string, { instrumentId: string; destination: AudioNode }>();
+  for (const pat of patternsToScan) {
+    const patternChannels = resolvePatternChannels(pat, snapshot.channels);
+    const audibleIds = getAudibleChannelIds(patternChannels);
+    for (const [channelId, ch] of Object.entries(patternChannels)) {
+      if (!audibleIds.has(channelId)) continue;
+      const instrumentId = ch.instrumentId ?? ch.id;
+      if (!isSampledInstrumentId(instrumentId)) continue;
+      const track = ch.mixerTrack ?? 0;
+      const key = `${instrumentId}:${track}`;
+      if (!sampledRoutes.has(key)) {
+        sampledRoutes.set(key, {
+          instrumentId,
+          destination: mixer ? mixer.getInsertInput(track) : offlineCtx.destination,
+        });
       }
     }
   }
 
-  // 3b. Schedule ONLY SongGrid-placed Minimal Booth clips in Song export mode
-  // (unplaced Booth takes stay strictly in the Booth editor without sounding in the song or export).
-  if (options.scope === "song" && booth && booth.clips.length > 0) {
-    const barDurationSec = 16 * stepDurationSec;
-    const boothClipById = new Map(booth.clips.map((c) => [c.id, c]));
+  let offlineSampled: SampledInstrumentEngine | null = null;
+  if (sampledRoutes.size > 0 && typeof offlineCtx.createGain === "function") {
+    onStatusChange?.("loading-samples");
+    offlineSampled = new SampledInstrumentEngine(offlineCtx, {
+      reverbConvolver: engine.reverbConvolver,
+    });
+    await Promise.all(
+      Array.from(sampledRoutes.values()).map((route) =>
+        offlineSampled!.preload(route.instrumentId, route.destination),
+      ),
+    );
+  }
 
-    for (const songClip of snapshot.songClips) {
-      if (songClip.kind !== "booth" || !songClip.boothClipId) continue;
-      if (songClip.startBar * 16 >= totalSteps) continue;
+  onStatusChange?.("rendering");
 
-      const boothClip = boothClipById.get(songClip.boothClipId);
-      if (!boothClip) continue;
+  try {
+    // 3. Schedule all events onto the offline audio clock
+    if (options.scope === "pattern") {
+      if (activePattern) {
+        for (let step = 0; step < totalSteps; step += 1) {
+          schedulePatternStep(
+            engine,
+            mixer,
+            offlineSampled,
+            offlineCtx.destination,
+            snapshot,
+            activePattern,
+            step,
+            step * stepDurationSec,
+            stepDurationSec,
+          );
+        }
+      }
+    } else {
+      for (let step = 0; step < totalSteps; step += 1) {
+        const currentBar = Math.floor(step / 16);
+        const timeSec = step * stepDurationSec;
 
-      const buffer = booth.buffers.get(boothClip.id);
-      if (!buffer) continue;
+        for (const clip of snapshot.songClips) {
+          if (clip.kind === "booth" || !clip.patternId) {
+            continue;
+          }
+          if (currentBar < clip.startBar || currentBar >= clip.startBar + clip.lengthBars) {
+            continue;
+          }
+          const pattern = snapshot.patterns[clip.patternId];
+          if (!pattern) continue;
 
-      const startSec = songClip.startBar * barDurationSec + Math.max(0, boothClip.startOffsetSec);
-      engine.triggerBoothClip(buffer, boothClip, startSec);
+          const patternLen = Math.max(16, pattern.lengthSteps || 16);
+          const offsetSteps = step - clip.startBar * 16;
+          const localStep = ((offsetSteps % patternLen) + patternLen) % patternLen;
+
+          schedulePatternStep(
+            engine,
+            mixer,
+            offlineSampled,
+            offlineCtx.destination,
+            snapshot,
+            pattern,
+            localStep,
+            timeSec,
+            stepDurationSec,
+          );
+        }
+      }
     }
-  }
 
-  // 4. Render faster-than-real-time and encode to PCM WAV
-  const renderedBuffer = await offlineCtx.startRendering();
-  const channels: Float32Array[] = [];
-  for (let ch = 0; ch < renderedBuffer.numberOfChannels; ch += 1) {
-    channels.push(renderedBuffer.getChannelData(ch));
-  }
+    // 3b. Schedule ONLY SongGrid-placed Minimal Booth clips in Song export mode
+    // (unplaced Booth takes stay strictly in the Booth editor without sounding in the song or export).
+    if (options.scope === "song" && booth && booth.clips.length > 0) {
+      const barDurationSec = 16 * stepDurationSec;
+      const boothClipById = new Map(booth.clips.map((c) => [c.id, c]));
 
-  const wavBytes = encodePcmToWav(channels, sampleRate, options.bitDepth);
-  return new Blob([wavBytes.slice().buffer], { type: "audio/wav" });
+      for (const songClip of snapshot.songClips) {
+        if (songClip.kind !== "booth" || !songClip.boothClipId) continue;
+        if (songClip.startBar * 16 >= totalSteps) continue;
+
+        const boothClip = boothClipById.get(songClip.boothClipId);
+        if (!boothClip) continue;
+
+        const buffer = booth.buffers.get(boothClip.id);
+        if (!buffer) continue;
+
+        const startSec = songClip.startBar * barDurationSec + Math.max(0, boothClip.startOffsetSec);
+        engine.triggerBoothClip(buffer, boothClip, startSec);
+      }
+    }
+
+    // 4. Render faster-than-real-time and encode to PCM WAV
+    const renderedBuffer = await offlineCtx.startRendering();
+    const channels: Float32Array[] = [];
+    for (let ch = 0; ch < renderedBuffer.numberOfChannels; ch += 1) {
+      channels.push(renderedBuffer.getChannelData(ch));
+    }
+
+    const wavBytes = encodePcmToWav(channels, sampleRate, options.bitDepth);
+    return new Blob([wavBytes.slice().buffer], { type: "audio/wav" });
+  } finally {
+    offlineSampled?.disposeAll();
+  }
 }

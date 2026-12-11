@@ -1,6 +1,7 @@
 import {
     isMelodicChannel,
     isPercussionChannel,
+    isSampledInstrumentId,
     PIANO_ROLL_MIN_STEP_SIZE,
     resolveChannelPatternVolume,
     resolvePatternChannels,
@@ -9,6 +10,10 @@ import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from 
 import { AudioAnalyser } from "./analyser";
 import { computeBoothAudibleDurationSec, getBoothBuffer } from "./boothCapture";
 import { MixerEngine } from "./mixerEngine";
+import {
+    SampledInstrumentEngine,
+    type SampledInstrumentLoadStatus,
+} from "./sampledInstrumentEngine";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
     LookaheadScheduler,
@@ -20,8 +25,11 @@ import { useJamStore } from "@/store/useJamStore";
 let audioCtx: AudioContext | null = null;
 let synth: SynthEngine | null = null;
 let mixerEngine: MixerEngine | null = null;
+let sampledEngine: SampledInstrumentEngine | null = null;
 let scheduler: LookaheadScheduler | null = null;
 let audioAnalyser: AudioAnalyser | null = null;
+const sampledStatusListeners = new Set<() => void>();
+let unsubscribeSampledInternal: (() => void) | null = null;
 let songStepCounter = 0;
 let lastSubscribedPlaybackMode: string | null = null;
 let unsubscribeModeWatcher: (() => void) | null = null;
@@ -166,6 +174,14 @@ function schedulePatternAtStep(
         const channelVolume = resolveChannelPatternVolume(pattern, channel);
         const velocity = step.velocity * channelVolume;
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
+        const instrumentId = channel.instrumentId ?? channel.id;
+
+        if (isSampledInstrumentId(instrumentId) && sampledEngine && mixerEngine) {
+            const dest = mixerEngine.getInsertInput(channel.mixerTrack ?? 0);
+            sampledEngine.triggerDrumHit(instrumentId, dest, playTime, velocity, reverbSend);
+            continue;
+        }
+
         const insertTarget =
             mixerEngine && (channel.mixerTrack ?? 0) > 0
                 ? mixerEngine.getInsertInput(channel.mixerTrack!)
@@ -180,7 +196,7 @@ function schedulePatternAtStep(
                 synthEngine.triggerHiHat(playTime, velocity, reverbSend);
             } else if (channel.kind === "percussion") {
                 synthEngine.triggerPercussion(
-                    channel.instrumentId ?? channel.id,
+                    instrumentId,
                     playTime,
                     velocity,
                     reverbSend,
@@ -223,6 +239,21 @@ function schedulePatternAtStep(
                 Math.max(PIANO_ROLL_MIN_STEP_SIZE, note.durationSteps) *
                 stepDurationSec *
                 sustainMultiplier;
+            const instrumentId = channel.instrumentId ?? channel.id;
+
+            if (isSampledInstrumentId(instrumentId) && sampledEngine && mixerEngine) {
+                const dest = mixerEngine.getInsertInput(channel.mixerTrack ?? 0);
+                sampledEngine.triggerNote(
+                    instrumentId,
+                    dest,
+                    playTime,
+                    note.midi,
+                    durationSec,
+                    note.velocity * channelVolume,
+                    reverbSend,
+                );
+                continue;
+            }
 
             synthEngine.withTargetOutput(insertTarget, () => {
                 if (channel.kind === "piano") {
@@ -307,6 +338,45 @@ export function getMixerEngine(): MixerEngine | null {
     return mixerEngine;
 }
 
+export function getSampledEngine(): SampledInstrumentEngine | null {
+    return sampledEngine;
+}
+
+export function getSampledInstrumentStatus(instrumentId: string): SampledInstrumentLoadStatus {
+    return sampledEngine?.getStatus(instrumentId) ?? "idle";
+}
+
+export function subscribeSampledStatus(listener: () => void): () => void {
+    sampledStatusListeners.add(listener);
+    return () => {
+        sampledStatusListeners.delete(listener);
+    };
+}
+
+function syncSampledChannelsWithStore(): void {
+    if (!sampledEngine || !mixerEngine) return;
+    const { patterns, channels } = useJamStore.getState();
+    const activeRoutes: Array<{ instrumentId: string; destination: AudioNode }> = [];
+    const seen = new Set<string>();
+
+    for (const pattern of Object.values(patterns)) {
+        const patternChannels = resolvePatternChannels(pattern, channels);
+        for (const ch of Object.values(patternChannels)) {
+            const instrumentId = ch.instrumentId ?? ch.id;
+            if (!isSampledInstrumentId(instrumentId)) continue;
+            const track = ch.mixerTrack ?? 0;
+            const dedupeKey = `${instrumentId}:${track}`;
+            if (seen.has(dedupeKey)) continue;
+            seen.add(dedupeKey);
+            const destination = mixerEngine.getInsertInput(track);
+            activeRoutes.push({ instrumentId, destination });
+            void sampledEngine.preload(instrumentId, destination);
+        }
+    }
+
+    sampledEngine.pruneUnused(activeRoutes);
+}
+
 export function readMixerInsertPeak(insertId: number): number {
     if (!mixerEngine) return 0;
     return mixerEngine.readInsertPeak(insertId);
@@ -323,6 +393,7 @@ export function getAudioEngine(): {
     audioCtx: AudioContext;
     synth: SynthEngine;
     mixer: MixerEngine;
+    sampled: SampledInstrumentEngine;
     scheduler: LookaheadScheduler;
     analyser: AudioAnalyser;
 } {
@@ -330,23 +401,37 @@ export function getAudioEngine(): {
         throw new Error("Audio engine can only be initialized in the browser");
     }
 
-    if (!audioCtx || !synth || !mixerEngine || !scheduler || !audioAnalyser) {
+    if (!audioCtx || !synth || !mixerEngine || !sampledEngine || !scheduler || !audioAnalyser) {
         const ctx = new AudioContext();
         const mixer = new MixerEngine(ctx, { enableMeters: true });
         const initialStoreState = useJamStore.getState();
         mixer.applyState(initialStoreState.mixer, initialStoreState.transport.bpm);
 
         const engine = new SynthEngine(ctx, mixer.getInsertInput(0));
+        const sampled = new SampledInstrumentEngine(ctx, {
+            reverbConvolver: engine.reverbConvolver,
+        });
+        unsubscribeSampledInternal?.();
+        unsubscribeSampledInternal = sampled.subscribe(() => {
+            for (const listener of sampledStatusListeners) {
+                listener();
+            }
+        });
         const analyser = new AudioAnalyser();
         analyser.attachAnalyser(mixer.getMasterAnalyser() ?? engine.analyser);
+
+        mixerEngine = mixer;
+        sampledEngine = sampled;
+        syncSampledChannelsWithStore();
 
         useJamStore.subscribe((next, prev) => {
             if (next.mixer !== prev.mixer || next.transport.bpm !== prev.transport.bpm) {
                 mixer.applyState(next.mixer, next.transport.bpm);
             }
+            if (next.patterns !== prev.patterns || next.channels !== prev.channels) {
+                syncSampledChannelsWithStore();
+            }
         });
-
-        mixerEngine = mixer;
 
         const loop = new LookaheadScheduler(
             ctx,
@@ -490,7 +575,14 @@ export function getAudioEngine(): {
         }
     }
 
-    return { audioCtx, synth, mixer: mixerEngine, scheduler, analyser: audioAnalyser };
+    return {
+        audioCtx,
+        synth,
+        mixer: mixerEngine,
+        sampled: sampledEngine,
+        scheduler,
+        analyser: audioAnalyser,
+    };
 }
 
 export async function startTransportPlayback(): Promise<number> {
@@ -535,6 +627,7 @@ export function pauseTransportPlayback(): void {
     if (scheduler) {
         scheduler.pause();
     }
+    sampledEngine?.stopAll();
     stopActiveBoothSources();
     stopVisualSyncLoop();
     useJamStore.getState().pauseTransport();
@@ -544,6 +637,7 @@ export function stopTransportPlayback(): void {
     if (scheduler) {
         scheduler.stop();
     }
+    sampledEngine?.stopAll();
     stopActiveBoothSources();
     stopVisualSyncLoop();
     resetSongPlayback();

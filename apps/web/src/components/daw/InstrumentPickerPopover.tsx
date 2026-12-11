@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { InstrumentPreset } from "@prismdaw/shared";
 import {
+  getSampledInstrumentStatus,
+  subscribeSampledStatus,
+} from "@/audio/engineSingleton";
+import {
   groupInstrumentCatalog,
   INSTRUMENT_PICKER_CATEGORIES,
   previewInstrumentPreset,
@@ -53,6 +57,32 @@ function CheckIcon({ className = "h-3 w-3" }: { className?: string }) {
   );
 }
 
+function SpinnerIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      className={`${className} animate-spin`}
+      aria-hidden="true"
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r="6"
+        stroke="currentColor"
+        strokeOpacity="0.25"
+        strokeWidth="2"
+      />
+      <path
+        d="M14 8a6 6 0 0 0-6-6"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function InstrumentPickerPopover({
   patternName,
   canAddMoreChannels,
@@ -62,7 +92,9 @@ export function InstrumentPickerPopover({
 }: InstrumentPickerPopoverProps) {
   const [activeCategory, setActiveCategory] = useState<InstrumentPickerCategoryId>("percussion");
   const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
   const [addedId, setAddedId] = useState<string | null>(null);
+  const [, setSampledStatusTick] = useState(0);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,6 +102,12 @@ export function InstrumentPickerPopover({
 
   const groupedCatalog = useMemo(() => groupInstrumentCatalog(), []);
   const visiblePresets = groupedCatalog[activeCategory];
+
+  useEffect(() => {
+    return subscribeSampledStatus(() => {
+      setSampledStatusTick((n) => n + 1);
+    });
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -103,15 +141,21 @@ export function InstrumentPickerPopover({
   }, [onClose]);
 
   const handlePreview = (preset: InstrumentPreset) => {
-    void previewInstrumentPreset(preset);
-    setPreviewingId(preset.id);
-    if (previewTimerRef.current !== null) {
-      clearTimeout(previewTimerRef.current);
+    const isSampled = preset.engine === "sampled";
+    if (isSampled && getSampledInstrumentStatus(preset.id) !== "ready") {
+      setLoadingPreviewId(preset.id);
     }
-    previewTimerRef.current = setTimeout(() => {
-      previewTimerRef.current = null;
-      setPreviewingId(null);
-    }, 360);
+    void previewInstrumentPreset(preset).finally(() => {
+      setLoadingPreviewId((current) => (current === preset.id ? null : current));
+      setPreviewingId(preset.id);
+      if (previewTimerRef.current !== null) {
+        clearTimeout(previewTimerRef.current);
+      }
+      previewTimerRef.current = setTimeout(() => {
+        previewTimerRef.current = null;
+        setPreviewingId(null);
+      }, 360);
+    });
   };
 
   const handleAdd = (preset: InstrumentPreset) => {
@@ -205,6 +249,11 @@ export function InstrumentPickerPopover({
           {visiblePresets.map((preset) => {
             const isPreviewing = previewingId === preset.id;
             const isJustAdded = addedId === preset.id;
+            const isSampled = preset.engine === "sampled";
+            const sampledStatus = isSampled ? getSampledInstrumentStatus(preset.id) : "idle";
+            const isLoadingSample =
+              isSampled && (sampledStatus === "loading" || loadingPreviewId === preset.id);
+            const hasSampleError = isSampled && sampledStatus === "error";
 
             return (
               <div
@@ -234,16 +283,39 @@ export function InstrumentPickerPopover({
                     <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                       {preset.label}
                     </span>
+                    {isSampled ? (
+                      <span
+                        className={[
+                          "shrink-0 rounded border px-1 py-0.5 font-mono text-[9px] font-semibold tracking-tight uppercase",
+                          hasSampleError
+                            ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                            : "border-[var(--accent-primary)]/35 bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]",
+                        ].join(" ")}
+                        title={
+                          hasSampleError
+                            ? "Sample failed to load — click to retry"
+                            : "Sampled instrument (streamed & cached)"
+                        }
+                      >
+                        {hasSampleError ? "Retry" : "Sampled"}
+                      </span>
+                    ) : null}
                   </span>
                   <span
                     className={[
                       "inline-flex shrink-0 items-center gap-1 text-[10px] transition",
-                      isPreviewing
-                        ? "scale-110 text-[var(--accent-primary)]"
-                        : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]",
+                      isLoadingSample
+                        ? "text-[var(--accent-primary)]"
+                        : isPreviewing
+                          ? "scale-110 text-[var(--accent-primary)]"
+                          : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]",
                     ].join(" ")}
                   >
-                    <SpeakerIcon className="h-3.5 w-3.5" />
+                    {isLoadingSample ? (
+                      <SpinnerIcon className="h-3.5 w-3.5" />
+                    ) : (
+                      <SpeakerIcon className="h-3.5 w-3.5" />
+                    )}
                   </span>
                 </button>
 

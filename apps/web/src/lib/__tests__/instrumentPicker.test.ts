@@ -53,9 +53,9 @@ describe("instrumentPicker", () => {
     });
   });
 
-  it("maps every catalog instrument to one of the 5 picker categories without omissions", () => {
+  it("maps every catalog instrument to one of the 6 picker categories without omissions", () => {
     const validIds = new Set(INSTRUMENT_PICKER_CATEGORIES.map((c) => c.id));
-    expect(INSTRUMENT_PICKER_CATEGORIES).toHaveLength(5);
+    expect(INSTRUMENT_PICKER_CATEGORIES).toHaveLength(6);
 
     for (const preset of INSTRUMENT_CATALOG) {
       const cat = getInstrumentPickerCategory(preset);

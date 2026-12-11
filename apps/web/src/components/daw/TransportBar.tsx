@@ -10,7 +10,7 @@ import {
   toggleTransportPlayback,
 } from "@/audio/engineSingleton";
 import { getAllBoothBuffers } from "@/audio/boothCapture";
-import { renderProjectToWav } from "@/audio/offlineRenderer";
+import { renderProjectToWav, type OfflineRenderStatus } from "@/audio/offlineRenderer";
 import { secondsPerSixteenth } from "@/audio/scheduler";
 import { FeedbackModal } from "@/components/daw/FeedbackModal";
 import { SharePreviewModal } from "@/components/daw/SharePreviewModal";
@@ -84,6 +84,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const [exportSampleRate, setExportSampleRate] = useState<WavExportOptions["sampleRate"]>(48000);
   const [exportBitDepth, setExportBitDepth] = useState<WavBitDepth>(24);
   const [isExportingWav, setIsExportingWav] = useState(false);
+  const [exportRenderStatus, setExportRenderStatus] = useState<OfflineRenderStatus | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [wavFilenameDraft, setWavFilenameDraft] = useState("");
@@ -392,10 +393,15 @@ export function TransportBar({ roomId }: { roomId: string }) {
         bitDepth: exportBitDepth,
       };
 
-      const wavBlob = await renderProjectToWav(snapshot, options, {
-        clips: useJamStore.getState().boothClips,
-        buffers: getAllBoothBuffers(),
-      });
+      const wavBlob = await renderProjectToWav(
+        snapshot,
+        options,
+        {
+          clips: useJamStore.getState().boothClips,
+          buffers: getAllBoothBuffers(),
+        },
+        (status) => setExportRenderStatus(status),
+      );
       const filename = resolveExportFilename({
         customName: wavFilenameDraft,
         studioName: snapshot.studioName ?? snapshot.songTitle,
@@ -420,6 +426,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
       setExportError(err instanceof Error ? err.message : "Failed to export .wav file.");
     } finally {
       setIsExportingWav(false);
+      setExportRenderStatus(null);
     }
   };
 
@@ -754,7 +761,11 @@ export function TransportBar({ roomId }: { roomId: string }) {
               title="Export pattern or song to .wav"
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] transition hover:border-[var(--accent-primary)] disabled:opacity-50"
             >
-              {isExportingWav ? "Rendering..." : "Export .wav"}
+              {isExportingWav
+                ? exportRenderStatus === "loading-samples"
+                  ? "Loading samples..."
+                  : "Rendering..."
+                : "Export .wav"}
             </button>
 
             <button
@@ -1152,7 +1163,11 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 onClick={() => void handleConfirmExportWav()}
                 className="rounded-lg bg-[var(--accent-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-primary-contrast)] transition hover:opacity-90 disabled:opacity-50"
               >
-                {isExportingWav ? "Rendering .wav..." : "Download .wav"}
+                {isExportingWav
+                  ? exportRenderStatus === "loading-samples"
+                    ? "Loading samples..."
+                    : "Rendering .wav..."
+                  : "Download .wav"}
               </button>
             </div>
           </div>
