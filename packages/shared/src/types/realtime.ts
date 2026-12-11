@@ -1,4 +1,5 @@
 import type { Channel, Pattern, PianoNote, SongClip, TransportState } from "./daw";
+import type { MixerEffectSlot, MixerInsert, MixerState } from "./mixer";
 import type { ShaderUniforms } from "./shader";
 
 export type UserRole = "HOST" | "PERFORMER" | "SPECTATOR";
@@ -47,6 +48,8 @@ export interface RoomSnapshot {
   songClips: SongClip[];
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
+  /** Optional FL-style Mixer state (Master + Inserts 1–12); defaults to neutral unity mixer when omitted. */
+  mixer?: MixerState;
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
 }
@@ -58,7 +61,7 @@ export type ClientMessage =
     type: "ROOM_STATE_REPLACE";
     snapshot: Pick<
       RoomSnapshot,
-      "songTitle" | "channels" | "patterns" | "songClips" | "transport" | "shaderUniforms"
+      "songTitle" | "channels" | "patterns" | "songClips" | "transport" | "shaderUniforms" | "mixer"
     >;
   }
   | {
@@ -78,6 +81,13 @@ export type ClientMessage =
   | { type: "CHANNEL_REMOVE"; patternId?: string; channelId: string }
   | { type: "CHANNEL_REORDER"; patternId?: string; channelIds: string[] }
   | { type: "CHANNEL_VOLUME_UPDATE"; patternId: string; channelId: string; volume: number }
+  | { type: "CHANNEL_MIXER_ROUTE_UPDATE"; patternId: string; channelId: string; mixerTrack: number }
+  | {
+    type: "MIXER_INSERT_UPDATE";
+    insertId: number;
+    patch: Partial<Pick<MixerInsert, "name" | "volume" | "pan" | "muted" | "solo">>;
+  }
+  | { type: "MIXER_FX_UPDATE"; insertId: number; effects: MixerEffectSlot[] }
   | { type: "PATTERN_RENAME"; patternId: string; name: string }
   | { type: "SONG_RENAME"; title: string }
   | { type: "SONG_CLIP_UPSERT"; clip: SongClip }
@@ -172,6 +182,28 @@ export type ServerMessage =
     patternId: string;
     channelId: string;
     volume: number;
+  }
+  | {
+    type: "CHANNEL_MIXER_ROUTE_UPDATE";
+    seq: number;
+    senderId: string;
+    patternId: string;
+    channelId: string;
+    mixerTrack: number;
+  }
+  | {
+    type: "MIXER_INSERT_UPDATE";
+    seq: number;
+    senderId: string;
+    insertId: number;
+    patch: Partial<Pick<MixerInsert, "name" | "volume" | "pan" | "muted" | "solo">>;
+  }
+  | {
+    type: "MIXER_FX_UPDATE";
+    seq: number;
+    senderId: string;
+    insertId: number;
+    effects: MixerEffectSlot[];
   }
   | { type: "PATTERN_RENAME"; seq: number; senderId: string; patternId: string; name: string }
   | { type: "SONG_RENAME"; seq: number; senderId: string; title: string }

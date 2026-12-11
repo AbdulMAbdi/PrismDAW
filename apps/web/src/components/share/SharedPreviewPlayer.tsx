@@ -13,6 +13,7 @@ import {
 } from "@prismdaw/shared";
 import type { Channel, Pattern, SharedPreviewSnapshot } from "@prismdaw/shared";
 import { AudioAnalyser } from "@/audio/analyser";
+import { MixerEngine } from "@/audio/mixerEngine";
 import { renderProjectToWav } from "@/audio/offlineRenderer";
 import { LookaheadScheduler, secondsPerSixteenth } from "@/audio/scheduler";
 import { midiToFrequency, SynthEngine } from "@/audio/synthEngine";
@@ -25,6 +26,7 @@ interface SharedPreviewPlayerProps {
 
 function schedulePreviewPatternAtStep(
   synth: SynthEngine,
+  mixer: MixerEngine,
   pattern: Pattern,
   stepInPattern: number,
   eventTime: number,
@@ -44,18 +46,22 @@ function schedulePreviewPatternAtStep(
     if (!isAudible(channel)) continue;
     const channelVolume = resolveChannelPatternVolume(pattern, channel);
     const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
+    const insertTarget =
+      (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
 
     if (isPercussionChannel(channel)) {
       const step = pattern.stepsByChannel[channel.id]?.[stepInPattern];
       if (!step?.active) continue;
       const velocity = step.velocity * channelVolume;
 
-      if (channel.kind === "kick") synth.triggerKick(eventTime, velocity, reverbSend);
-      else if (channel.kind === "snare") synth.triggerSnare(eventTime, velocity, reverbSend);
-      else if (channel.kind === "hihat") synth.triggerHiHat(eventTime, velocity, reverbSend);
-      else {
-        synth.triggerPercussion(channel.instrumentId ?? channel.id, eventTime, velocity, reverbSend);
-      }
+      synth.withTargetOutput(insertTarget, () => {
+        if (channel.kind === "kick") synth.triggerKick(eventTime, velocity, reverbSend);
+        else if (channel.kind === "snare") synth.triggerSnare(eventTime, velocity, reverbSend);
+        else if (channel.kind === "hihat") synth.triggerHiHat(eventTime, velocity, reverbSend);
+        else {
+          synth.triggerPercussion(channel.instrumentId ?? channel.id, eventTime, velocity, reverbSend);
+        }
+      });
       continue;
     }
 
@@ -73,31 +79,33 @@ function schedulePreviewPatternAtStep(
           sustainMultiplier;
         const velocity = note.velocity * channelVolume;
 
-        if (channel.kind === "piano") {
-          synth.triggerPiano(playTime, freqHz, durationSec, velocity, reverbSend);
-        } else if (channel.kind === "guitar") {
-          synth.triggerGuitar(playTime, freqHz, durationSec, velocity, reverbSend);
-        } else if (channel.kind === "bass") {
-          synth.triggerBass(
-            channel.instrumentId ?? "sub-bass",
-            playTime,
-            freqHz,
-            durationSec,
-            velocity,
-            reverbSend,
-          );
-        } else if (channel.kind === "melodic") {
-          synth.triggerMelodic(
-            channel.instrumentId ?? channel.id,
-            playTime,
-            freqHz,
-            durationSec,
-            velocity,
-            reverbSend,
-          );
-        } else if (channel.kind === "synth") {
-          synth.triggerSynthNote(playTime, freqHz, durationSec, velocity, reverbSend);
-        }
+        synth.withTargetOutput(insertTarget, () => {
+          if (channel.kind === "piano") {
+            synth.triggerPiano(playTime, freqHz, durationSec, velocity, reverbSend);
+          } else if (channel.kind === "guitar") {
+            synth.triggerGuitar(playTime, freqHz, durationSec, velocity, reverbSend);
+          } else if (channel.kind === "bass") {
+            synth.triggerBass(
+              channel.instrumentId ?? "sub-bass",
+              playTime,
+              freqHz,
+              durationSec,
+              velocity,
+              reverbSend,
+            );
+          } else if (channel.kind === "melodic") {
+            synth.triggerMelodic(
+              channel.instrumentId ?? channel.id,
+              playTime,
+              freqHz,
+              durationSec,
+              velocity,
+              reverbSend,
+            );
+          } else if (channel.kind === "synth") {
+            synth.triggerSynthNote(playTime, freqHz, durationSec, velocity, reverbSend);
+          }
+        });
       }
     }
   }
@@ -293,10 +301,12 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
     }
 
     const ctx = new AudioContext();
-    const synth = new SynthEngine(ctx);
+    const mixer = new MixerEngine(ctx, { enableMeters: true });
+    mixer.applyState(snapshot.mixer, snapshot.bpm);
+    const synth = new SynthEngine(ctx, mixer.getInsertInput(0));
     synth.masterGain.gain.setValueAtTime(masterVolume * 0.9, ctx.currentTime);
     const analyser = new AudioAnalyser();
-    analyser.attachAnalyser(synth.analyser);
+    analyser.attachAnalyser(mixer.getMasterAnalyser() ?? synth.analyser);
 
     const stepDurationSec = secondsPerSixteenth(snapshot.bpm);
 
@@ -320,7 +330,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           }
 
           const localStep = stepCounterRef.current % patternLen;
-          schedulePreviewPatternAtStep(synth, pattern, localStep, event.time, stepDurationSec);
+          schedulePreviewPatternAtStep(synth, mixer, pattern, localStep, event.time, stepDurationSec);
           visualQueueRef.current.push({ time: event.time, step: localStep });
           stepCounterRef.current += 1;
           return;
@@ -348,7 +358,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
           if (!pattern) continue;
           const patternLen = Math.max(16, pattern.lengthSteps || 16);
           const localStep = (((effectiveStep - clip.startBar * 16) % patternLen) + patternLen) % patternLen;
-          schedulePreviewPatternAtStep(synth, pattern, localStep, event.time, stepDurationSec);
+          schedulePreviewPatternAtStep(synth, mixer, pattern, localStep, event.time, stepDurationSec);
         }
 
         visualQueueRef.current.push({ time: event.time, step: effectiveStep });
@@ -364,7 +374,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
     schedulerRef.current = scheduler;
 
     return { ctx, synth, scheduler };
-  }, [masterVolume, snapshot.bpm, snapshot.patterns, snapshot.songGrid, totalSongSteps]);
+  }, [masterVolume, snapshot.bpm, snapshot.mixer, snapshot.patterns, snapshot.songGrid, totalSongSteps]);
 
   const startPlayback = useCallback(async () => {
     const { ctx, scheduler } = ensureAudioEngine();

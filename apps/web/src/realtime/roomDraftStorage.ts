@@ -5,6 +5,7 @@ import {
 } from "@prismdaw/shared";
 import type {
   Channel,
+  MixerState,
   Pattern,
   RoomSnapshot,
   ShaderUniforms,
@@ -21,6 +22,7 @@ export interface RoomDraftPayload {
   songClips: SongClip[];
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
+  mixer?: MixerState;
 }
 
 const DRAFT_KEY_PREFIX = "prism.roomDraft.";
@@ -72,6 +74,7 @@ export function loadRoomDraft(roomId: string): RoomDraftPayload | null {
       songClips: Array.isArray(parsed.songClips) ? parsed.songClips : [],
       transport: parsed.transport,
       shaderUniforms: parsed.shaderUniforms,
+      ...(parsed.mixer ? { mixer: parsed.mixer } : {}),
       presence: [],
       chatMessages: [],
     } as RoomSnapshot);
@@ -90,6 +93,7 @@ export function loadRoomDraft(roomId: string): RoomDraftPayload | null {
         songBar: 0,
       },
       shaderUniforms: normalized.shaderUniforms,
+      ...(normalized.mixer ? { mixer: normalized.mixer } : {}),
     };
   } catch {
     return null;
@@ -100,7 +104,7 @@ export function saveRoomDraft(
   roomId: string,
   state: Pick<
     RoomDraftPayload,
-    "songTitle" | "channels" | "patterns" | "songClips" | "transport" | "shaderUniforms"
+    "songTitle" | "channels" | "patterns" | "songClips" | "transport" | "shaderUniforms" | "mixer"
   >,
 ): void {
   if (typeof window === "undefined" || !roomId.trim()) return;
@@ -119,6 +123,7 @@ export function saveRoomDraft(
         songBar: 0,
       },
       shaderUniforms: state.shaderUniforms,
+      ...(state.mixer ? { mixer: state.mixer } : {}),
     };
     window.localStorage.setItem(getRoomDraftStorageKey(roomId), JSON.stringify(payload));
   } catch {

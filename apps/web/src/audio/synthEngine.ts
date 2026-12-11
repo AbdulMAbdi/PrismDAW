@@ -47,9 +47,11 @@ export class SynthEngine {
   private guitarBufferCache = new Map<number, AudioBuffer>();
   private organWave: PeriodicWave | null = null;
   private subSaturationCurve: Float32Array<ArrayBuffer> | null = null;
+  private activeDestination: AudioNode | null = null;
 
-  constructor(ctx: BaseAudioContext) {
+  constructor(ctx: BaseAudioContext, outputDestination?: AudioNode) {
     this.ctx = ctx;
+    const finalDestination = outputDestination ?? this.ctx.destination;
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.8;
     this.compressor = ctx.createDynamicsCompressor();
@@ -115,18 +117,33 @@ export class SynthEngine {
       analyser.smoothingTimeConstant = 0.55;
 
       this.compressor.connect(analyser);
-      analyser.connect(this.ctx.destination);
+      analyser.connect(finalDestination);
       this.analyser = analyser;
     } else {
-      this.compressor.connect(this.ctx.destination);
+      this.compressor.connect(finalDestination);
       this.analyser = null;
     }
 
     this.noiseBuffer = this.createNoiseBuffer();
   }
 
+  public setTargetOutput(node: AudioNode | null): void {
+    this.activeDestination = node;
+  }
+
+  public withTargetOutput<T>(node: AudioNode | null, fn: () => T): T {
+    const previous = this.activeDestination;
+    this.activeDestination = node;
+    try {
+      return fn();
+    } finally {
+      this.activeDestination = previous;
+    }
+  }
+
   protected routeWithReverbSend(sourceNode: AudioNode, reverbSend = 0): void {
-    sourceNode.connect(this.masterGain);
+    const target = this.activeDestination ?? this.masterGain;
+    sourceNode.connect(target);
 
     if (!this.reverbConvolver || !Number.isFinite(reverbSend) || reverbSend <= 0) {
       return;

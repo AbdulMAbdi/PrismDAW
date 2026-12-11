@@ -1,13 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  clampMixerTrack,
   clampPianoMidi,
   cloneChannelMap,
+  createDefaultMixerState,
+  normalizeMixerEffectSlot,
+  normalizeMixerState,
   normalizePianoNoteTiming,
   createDefaultRoomSnapshot,
   createEmptySteps,
   DEFAULT_CHANNEL_VOLUME,
   DEFAULT_SONG_TITLE,
   getSongDisplayTitle,
+  MIXER_MAX_FX_SLOTS,
   resolveChannelPatternVolume,
   resolvePatternChannels,
   validateProducerName,
@@ -16,6 +21,8 @@ import type {
   Channel,
   ChatMessage,
   ClientMessage,
+  MixerEffectSlot,
+  MixerState,
   Pattern,
   PresenceUser,
   RoomSnapshot,
@@ -44,6 +51,7 @@ export interface AuthoritativeRoomState {
   songClips: SongClip[];
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
+  mixer?: MixerState;
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
 }
@@ -250,6 +258,7 @@ export class JamRoomDO extends DurableObject<Env> {
           ...defaults.shaderUniforms,
           ...stored.shaderUniforms,
         },
+        ...(stored.mixer ? { mixer: normalizeMixerState(stored.mixer) } : {}),
         presence: Array.isArray(stored.presence) ? stored.presence : [],
         chatMessages: Array.isArray(stored.chatMessages)
           ? stored.chatMessages.slice(-MAX_CHAT_MESSAGES)
@@ -613,6 +622,7 @@ export class JamRoomDO extends DurableObject<Env> {
             ...defaults.shaderUniforms,
             ...(incoming.shaderUniforms ?? {}),
           },
+          ...(incoming.mixer ? { mixer: normalizeMixerState(incoming.mixer) } : {}),
           seq: this.roomState.seq + 1,
         };
 
@@ -627,6 +637,7 @@ export class JamRoomDO extends DurableObject<Env> {
           songClips: this.roomState.songClips,
           transport: this.roomState.transport,
           shaderUniforms: this.roomState.shaderUniforms,
+          ...(this.roomState.mixer ? { mixer: this.roomState.mixer } : {}),
           presence: this.getPresenceList(),
           chatMessages: this.roomState.chatMessages,
         };
@@ -1446,6 +1457,131 @@ export class JamRoomDO extends DurableObject<Env> {
         break;
       }
 
+      case "CHANNEL_MIXER_ROUTE_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const pattern = this.roomState.patterns[message.patternId];
+        if (!pattern) return;
+        const patternChannels = cloneChannelMap(
+          resolvePatternChannels(pattern, this.roomState.channels),
+        );
+        const channel = patternChannels[message.channelId];
+        if (!channel) return;
+
+        const mixerTrack = clampMixerTrack(message.mixerTrack);
+        patternChannels[message.channelId] = {
+          ...channel,
+          mixerTrack,
+        };
+        pattern.channels = patternChannels;
+        if (message.patternId === this.roomState.transport.activePatternId) {
+          this.roomState.channels = cloneChannelMap(patternChannels);
+        }
+
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "CHANNEL_MIXER_ROUTE_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          patternId: message.patternId,
+          channelId: message.channelId,
+          mixerTrack,
+        });
+        break;
+      }
+
+      case "MIXER_INSERT_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        const insertId = clampMixerTrack(message.insertId);
+        const mixer = this.roomState.mixer
+          ? normalizeMixerState(this.roomState.mixer)
+          : createDefaultMixerState();
+        const existing = mixer.inserts[insertId];
+        if (!existing || !message.patch || typeof message.patch !== "object") return;
+
+        const nextPatch: Partial<Pick<typeof existing, "name" | "volume" | "pan" | "muted" | "solo">> = {};
+        if (typeof message.patch.name === "string") {
+          const trimmed = message.patch.name.trim().slice(0, 24);
+          if (trimmed.length > 0) nextPatch.name = trimmed;
+        }
+        if (typeof message.patch.volume === "number" && Number.isFinite(message.patch.volume)) {
+          nextPatch.volume = Math.max(0, Math.min(1.25, message.patch.volume));
+        }
+        if (typeof message.patch.pan === "number" && Number.isFinite(message.patch.pan)) {
+          nextPatch.pan = Math.max(-1, Math.min(1, message.patch.pan));
+        }
+        if (typeof message.patch.muted === "boolean") {
+          nextPatch.muted = message.patch.muted;
+        }
+        if (typeof message.patch.solo === "boolean" && insertId !== 0) {
+          nextPatch.solo = message.patch.solo;
+        }
+
+        mixer.inserts[insertId] = { ...existing, ...nextPatch };
+        this.roomState.mixer = mixer;
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "MIXER_INSERT_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          insertId,
+          patch: nextPatch,
+        });
+        break;
+      }
+
+      case "MIXER_FX_UPDATE": {
+        if (!this.canMutateState(ws)) {
+          this.sendToSocket(ws, {
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "Spectators cannot modify room state.",
+          });
+          return;
+        }
+        if (!Array.isArray(message.effects)) return;
+        const insertId = clampMixerTrack(message.insertId);
+        const mixer = this.roomState.mixer
+          ? normalizeMixerState(this.roomState.mixer)
+          : createDefaultMixerState();
+        const existing = mixer.inserts[insertId];
+        if (!existing) return;
+
+        const normalizedEffects: MixerEffectSlot[] = [];
+        for (let i = 0; i < message.effects.length && normalizedEffects.length < MIXER_MAX_FX_SLOTS; i += 1) {
+          const slot = normalizeMixerEffectSlot(message.effects[i], `fx-${insertId}-${i + 1}`);
+          if (slot) normalizedEffects.push(slot);
+        }
+
+        mixer.inserts[insertId] = { ...existing, effects: normalizedEffects };
+        this.roomState.mixer = mixer;
+        this.roomState.seq += 1;
+        await this.ctx.storage.put("roomState", this.roomState);
+        this.broadcast({
+          type: "MIXER_FX_UPDATE",
+          seq: this.roomState.seq,
+          senderId,
+          insertId,
+          effects: normalizedEffects,
+        });
+        break;
+      }
+
       case "PATTERN_RENAME": {
         if (!this.canMutateState(ws)) {
           this.sendToSocket(ws, {
@@ -1517,6 +1653,7 @@ export class JamRoomDO extends DurableObject<Env> {
       songClips: this.roomState.songClips,
       transport: this.roomState.transport,
       shaderUniforms: this.roomState.shaderUniforms,
+      ...(this.roomState.mixer ? { mixer: this.roomState.mixer } : {}),
       presence: this.getPresenceList(),
       chatMessages: this.roomState.chatMessages,
     };

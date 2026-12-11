@@ -16,6 +16,7 @@ export interface OfflineBoothRenderInput {
   clips: BoothClip[];
   buffers: ReadonlyMap<string, AudioBuffer>;
 }
+import { MixerEngine } from "./mixerEngine";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import { encodePcmToWav } from "./wavEncoder";
 
@@ -122,6 +123,7 @@ function scheduleMelodicNote(
 
 function schedulePatternStep(
   engine: SynthEngine,
+  mixer: MixerEngine | null,
   snapshot: RoomSnapshot,
   pattern: Pattern,
   localStep: number,
@@ -131,16 +133,28 @@ function schedulePatternStep(
   const patternChannels = resolvePatternChannels(pattern, snapshot.channels);
   const audibleChannels = getAudibleChannelIds(patternChannels);
 
+  const runWithTarget = (insertTarget: AudioNode | null, fn: () => void) => {
+    if (insertTarget && typeof engine.withTargetOutput === "function") {
+      engine.withTargetOutput(insertTarget, fn);
+    } else {
+      fn();
+    }
+  };
+
   for (const [channelId, channel] of Object.entries(patternChannels)) {
     if (!audibleChannels.has(channelId)) continue;
 
     const channelVolume = resolveChannelPatternVolume(pattern, channel);
     const reverbSend = pattern.reverbByChannel?.[channelId] ?? 0;
+    const insertTarget =
+      mixer && (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
 
     if (PERCUSSION_CHANNELS.has(channel.kind)) {
       const step = pattern.stepsByChannel[channelId]?.[localStep];
       if (step?.active) {
-        schedulePercussion(engine, channel, timeSec, step.velocity, channelVolume, reverbSend);
+        runWithTarget(insertTarget, () => {
+          schedulePercussion(engine, channel, timeSec, step.velocity, channelVolume, reverbSend);
+        });
       }
       continue;
     }
@@ -150,15 +164,17 @@ function schedulePatternStep(
       for (const note of notes) {
         if (note.startStep >= localStep && note.startStep < localStep + 1) {
           const subStepOffsetSec = (note.startStep - localStep) * stepDurationSec;
-          scheduleMelodicNote(
-            engine,
-            channel,
-            note,
-            timeSec + subStepOffsetSec,
-            stepDurationSec,
-            channelVolume,
-            reverbSend,
-          );
+          runWithTarget(insertTarget, () => {
+            scheduleMelodicNote(
+              engine,
+              channel,
+              note,
+              timeSec + subStepOffsetSec,
+              stepDurationSec,
+              channelVolume,
+              reverbSend,
+            );
+          });
         }
       }
     }
@@ -195,11 +211,18 @@ export async function renderProjectToWav(
     totalSteps = Math.max(1, maxEndBar) * 16;
   }
 
-  // 2. Allocate OfflineAudioContext with reverb/release tail
+  // 2. Allocate OfflineAudioContext with reverb/release tail and MixerEngine
   const totalDurationSec = totalSteps * stepDurationSec + DEFAULT_TAIL_SECONDS;
   const totalFrames = Math.ceil(totalDurationSec * sampleRate);
   const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
-  const engine = new SynthEngine(offlineCtx);
+  const mixer =
+    typeof offlineCtx.createGain === "function"
+      ? new MixerEngine(offlineCtx, { enableMeters: false })
+      : null;
+  if (mixer) {
+    mixer.applyState(snapshot.mixer, snapshot.transport.bpm);
+  }
+  const engine = new SynthEngine(offlineCtx, mixer?.getInsertInput(0));
 
   // 3. Schedule all events onto the offline audio clock
   if (options.scope === "pattern") {
@@ -207,6 +230,7 @@ export async function renderProjectToWav(
       for (let step = 0; step < totalSteps; step += 1) {
         schedulePatternStep(
           engine,
+          mixer,
           snapshot,
           activePattern,
           step,
@@ -236,6 +260,7 @@ export async function renderProjectToWav(
 
         schedulePatternStep(
           engine,
+          mixer,
           snapshot,
           pattern,
           localStep,

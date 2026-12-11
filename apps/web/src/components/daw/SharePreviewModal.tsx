@@ -68,6 +68,7 @@ export function SharePreviewModal({ isOpen, roomId, onClose }: SharePreviewModal
         patterns: state.patterns,
         songGrid: state.songClips.filter((clip) => clip.kind !== "booth"),
         shaderUniforms: state.shaderUniforms,
+        mixer: state.mixer,
         includeStudioInvite,
         allowExport,
         ...(includeStudioInvite

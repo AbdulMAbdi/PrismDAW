@@ -1,4 +1,5 @@
 import type { Pattern, SongClip } from "./daw";
+import type { MixerState } from "./mixer";
 import type { ShaderUniforms } from "./shader";
 
 export type SharedPreviewThemeId = "obsidian" | "daylight" | "analog" | "midnight";
@@ -14,6 +15,8 @@ export interface SharedPreviewSnapshot {
   songGrid: SongClip[];
   totalBars: number;
   shaderUniforms: ShaderUniforms;
+  /** Optional Mixer state (Master + Inserts 1–12); omitted or neutral for legacy snapshots. */
+  mixer?: MixerState;
   /** Populated ONLY when the creator explicitly enables "Include live studio invite link". */
   studioInviteUrl?: string;
   /** When true, listeners on /share/[id] may download .wav and .json exports. Defaults to false. */
@@ -28,6 +31,7 @@ export interface CreateSharedPreviewRequest {
   patterns: Record<string, Pattern>;
   songGrid: SongClip[];
   shaderUniforms?: Partial<ShaderUniforms>;
+  mixer?: MixerState;
   includeStudioInvite?: boolean;
   studioInviteUrl?: string;
   allowExport?: boolean;

@@ -98,6 +98,8 @@ export interface Channel {
   muted: boolean;
   solo: boolean;
   order?: number;
+  /** Mixer insert routing: 0 (or omitted) = Master, 1..12 = Insert 1–12. */
+  mixerTrack?: number;
   synthParams?: SynthParams;
 }
 

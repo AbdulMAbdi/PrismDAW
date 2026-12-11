@@ -8,6 +8,7 @@ import {
 import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { computeBoothAudibleDurationSec, getBoothBuffer } from "./boothCapture";
+import { MixerEngine } from "./mixerEngine";
 import { SynthEngine, midiToFrequency } from "./synthEngine";
 import {
     LookaheadScheduler,
@@ -18,6 +19,7 @@ import { useJamStore } from "@/store/useJamStore";
 
 let audioCtx: AudioContext | null = null;
 let synth: SynthEngine | null = null;
+let mixerEngine: MixerEngine | null = null;
 let scheduler: LookaheadScheduler | null = null;
 let audioAnalyser: AudioAnalyser | null = null;
 let songStepCounter = 0;
@@ -164,21 +166,27 @@ function schedulePatternAtStep(
         const channelVolume = resolveChannelPatternVolume(pattern, channel);
         const velocity = step.velocity * channelVolume;
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
+        const insertTarget =
+            mixerEngine && (channel.mixerTrack ?? 0) > 0
+                ? mixerEngine.getInsertInput(channel.mixerTrack!)
+                : null;
 
-        if (channel.kind === "kick") {
-            synthEngine.triggerKick(playTime, velocity, reverbSend);
-        } else if (channel.kind === "snare") {
-            synthEngine.triggerSnare(playTime, velocity, reverbSend);
-        } else if (channel.kind === "hihat") {
-            synthEngine.triggerHiHat(playTime, velocity, reverbSend);
-        } else if (channel.kind === "percussion") {
-            synthEngine.triggerPercussion(
-                channel.instrumentId ?? channel.id,
-                playTime,
-                velocity,
-                reverbSend,
-            );
-        }
+        synthEngine.withTargetOutput(insertTarget, () => {
+            if (channel.kind === "kick") {
+                synthEngine.triggerKick(playTime, velocity, reverbSend);
+            } else if (channel.kind === "snare") {
+                synthEngine.triggerSnare(playTime, velocity, reverbSend);
+            } else if (channel.kind === "hihat") {
+                synthEngine.triggerHiHat(playTime, velocity, reverbSend);
+            } else if (channel.kind === "percussion") {
+                synthEngine.triggerPercussion(
+                    channel.instrumentId ?? channel.id,
+                    playTime,
+                    velocity,
+                    reverbSend,
+                );
+            }
+        });
     }
 
     // 2. Melodic Piano Roll notes starting at stepInPattern (piano, guitar, synth, bass)
@@ -191,6 +199,10 @@ function schedulePatternAtStep(
         const notes = pattern.notesByChannel[channel.id] ?? [];
         const channelVolume = resolveChannelPatternVolume(pattern, channel);
         const reverbSend = pattern.reverbByChannel?.[channel.id] ?? 0;
+        const insertTarget =
+            mixerEngine && (channel.mixerTrack ?? 0) > 0
+                ? mixerEngine.getInsertInput(channel.mixerTrack!)
+                : null;
 
         for (const note of notes) {
             // Schedule any note whose fractional startStep falls inside [stepInPattern, stepInPattern + 1)
@@ -212,49 +224,51 @@ function schedulePatternAtStep(
                 stepDurationSec *
                 sustainMultiplier;
 
-            if (channel.kind === "piano") {
-                synthEngine.triggerPiano(
-                    playTime,
-                    freqHz,
-                    durationSec,
-                    note.velocity * channelVolume,
-                    reverbSend,
-                );
-            } else if (channel.kind === "guitar") {
-                synthEngine.triggerGuitar(
-                    playTime,
-                    freqHz,
-                    durationSec,
-                    note.velocity * channelVolume,
-                    reverbSend,
-                );
-            } else if (channel.kind === "bass") {
-                synthEngine.triggerBass(
-                    channel.instrumentId ?? "sub-bass",
-                    playTime,
-                    freqHz,
-                    durationSec,
-                    note.velocity * channelVolume,
-                    reverbSend,
-                );
-            } else if (channel.kind === "melodic") {
-                synthEngine.triggerMelodic(
-                    channel.instrumentId ?? channel.id,
-                    playTime,
-                    freqHz,
-                    durationSec,
-                    note.velocity * channelVolume,
-                    reverbSend,
-                );
-            } else if (channel.kind === "synth") {
-                synthEngine.triggerSynthNote(
-                    playTime,
-                    freqHz,
-                    durationSec,
-                    note.velocity * channelVolume,
-                    reverbSend,
-                );
-            }
+            synthEngine.withTargetOutput(insertTarget, () => {
+                if (channel.kind === "piano") {
+                    synthEngine.triggerPiano(
+                        playTime,
+                        freqHz,
+                        durationSec,
+                        note.velocity * channelVolume,
+                        reverbSend,
+                    );
+                } else if (channel.kind === "guitar") {
+                    synthEngine.triggerGuitar(
+                        playTime,
+                        freqHz,
+                        durationSec,
+                        note.velocity * channelVolume,
+                        reverbSend,
+                    );
+                } else if (channel.kind === "bass") {
+                    synthEngine.triggerBass(
+                        channel.instrumentId ?? "sub-bass",
+                        playTime,
+                        freqHz,
+                        durationSec,
+                        note.velocity * channelVolume,
+                        reverbSend,
+                    );
+                } else if (channel.kind === "melodic") {
+                    synthEngine.triggerMelodic(
+                        channel.instrumentId ?? channel.id,
+                        playTime,
+                        freqHz,
+                        durationSec,
+                        note.velocity * channelVolume,
+                        reverbSend,
+                    );
+                } else if (channel.kind === "synth") {
+                    synthEngine.triggerSynthNote(
+                        playTime,
+                        freqHz,
+                        durationSec,
+                        note.velocity * channelVolume,
+                        reverbSend,
+                    );
+                }
+            });
         }
     }
 }
@@ -289,6 +303,15 @@ export function getAudioAnalyser(): AudioAnalyser | null {
     return audioAnalyser;
 }
 
+export function getMixerEngine(): MixerEngine | null {
+    return mixerEngine;
+}
+
+export function readMixerInsertPeak(insertId: number): number {
+    if (!mixerEngine) return 0;
+    return mixerEngine.readInsertPeak(insertId);
+}
+
 export function readAudioFrequencyBands(): AudioFrequencyBands {
     if (!audioAnalyser) {
         return SILENT_BANDS;
@@ -299,6 +322,7 @@ export function readAudioFrequencyBands(): AudioFrequencyBands {
 export function getAudioEngine(): {
     audioCtx: AudioContext;
     synth: SynthEngine;
+    mixer: MixerEngine;
     scheduler: LookaheadScheduler;
     analyser: AudioAnalyser;
 } {
@@ -306,11 +330,23 @@ export function getAudioEngine(): {
         throw new Error("Audio engine can only be initialized in the browser");
     }
 
-    if (!audioCtx || !synth || !scheduler || !audioAnalyser) {
+    if (!audioCtx || !synth || !mixerEngine || !scheduler || !audioAnalyser) {
         const ctx = new AudioContext();
-        const engine = new SynthEngine(ctx);
+        const mixer = new MixerEngine(ctx, { enableMeters: true });
+        const initialStoreState = useJamStore.getState();
+        mixer.applyState(initialStoreState.mixer, initialStoreState.transport.bpm);
+
+        const engine = new SynthEngine(ctx, mixer.getInsertInput(0));
         const analyser = new AudioAnalyser();
-        analyser.attachAnalyser(engine.analyser);
+        analyser.attachAnalyser(mixer.getMasterAnalyser() ?? engine.analyser);
+
+        useJamStore.subscribe((next, prev) => {
+            if (next.mixer !== prev.mixer || next.transport.bpm !== prev.transport.bpm) {
+                mixer.applyState(next.mixer, next.transport.bpm);
+            }
+        });
+
+        mixerEngine = mixer;
 
         const loop = new LookaheadScheduler(
             ctx,
@@ -454,7 +490,7 @@ export function getAudioEngine(): {
         }
     }
 
-    return { audioCtx, synth, scheduler, analyser: audioAnalyser };
+    return { audioCtx, synth, mixer: mixerEngine, scheduler, analyser: audioAnalyser };
 }
 
 export async function startTransportPlayback(): Promise<number> {

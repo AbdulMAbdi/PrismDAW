@@ -58,6 +58,8 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const setBpm = useJamStore((s) => s.setBpm);
   const setPlaybackMode = useJamStore((s) => s.setPlaybackMode);
   const toggleLoop = useJamStore((s) => s.toggleLoop);
+  const isMixerOpen = useJamStore((s) => s.isMixerOpen);
+  const toggleMixerOpen = useJamStore((s) => s.toggleMixerOpen);
 
   const [isEditingBpm, setIsEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
@@ -153,6 +155,7 @@ export function TransportBar({ roomId }: { roomId: string }) {
         songBar: 0,
       },
       shaderUniforms: storeState.shaderUniforms,
+      mixer: storeState.mixer,
       presence: storeState.presence,
       chatMessages: storeState.chatMessages,
     };
@@ -711,6 +714,29 @@ export function TransportBar({ roomId }: { roomId: string }) {
               <span className="font-semibold text-[var(--text-primary)]">{elapsedTimeLabel}</span>
               <span>/ {totalTimeLabel}</span>
             </div>
+
+            <button
+              type="button"
+              aria-pressed={isMixerOpen}
+              onClick={toggleMixerOpen}
+              title="Toggle Mixer panel (Master + Inserts 1–12)"
+              style={
+                isMixerOpen
+                  ? {
+                    borderColor: "var(--accent-primary)",
+                    backgroundColor: "var(--accent-primary)",
+                    color: "var(--accent-primary-contrast)",
+                  }
+                  : undefined
+              }
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                isMixerOpen
+                  ? "shadow-sm"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Mixer
+            </button>
 
             <button
               type="button"

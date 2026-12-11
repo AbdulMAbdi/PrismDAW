@@ -57,6 +57,7 @@ function RoomConnectionInner({ roomId }: { roomId: string }) {
         songClips: state.songClips,
         transport: state.transport,
         shaderUniforms: state.shaderUniforms,
+        mixer: state.mixer,
       });
     };
 
@@ -69,7 +70,8 @@ function RoomConnectionInner({ roomId }: { roomId: string }) {
         next.transport.bpm === prev.transport.bpm &&
         next.transport.activePatternId === prev.transport.activePatternId &&
         next.transport.playbackMode === prev.transport.playbackMode &&
-        next.shaderUniforms === prev.shaderUniforms
+        next.shaderUniforms === prev.shaderUniforms &&
+        next.mixer === prev.mixer
       ) {
         return;
       }

@@ -8,6 +8,21 @@ import type {
     TransportState,
 } from "./types/daw";
 import type { RoomSnapshot } from "./types/realtime";
+import {
+    MIXER_INSERT_COUNT,
+    MIXER_MAX_FX_SLOTS,
+    type DelayDivision,
+    type DelayPluginParams,
+    type EqPluginParams,
+    type LimiterPluginParams,
+    type MixerEffectSlot,
+    type MixerInsert,
+    type MixerPluginParamsByType,
+    type MixerPluginType,
+    type MixerState,
+    type ReverbPluginParams,
+    type SoftClipperPluginParams,
+} from "./types/mixer";
 import type { ShaderUniforms } from "./types/shader";
 import {
     SHARED_PREVIEW_DEFAULT_TITLE,
@@ -815,7 +830,205 @@ export function normalizeRoomSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
         songTitle: getSongDisplayTitle(snapshot.studioName ?? snapshot.songTitle),
         channels: topLevelChannels,
         patterns: normalizedPatterns,
+        ...(snapshot.mixer ? { mixer: normalizeMixerState(snapshot.mixer) } : {}),
     };
+}
+
+function clampMixerNum(value: unknown, min: number, max: number, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value)
+        ? Math.max(min, Math.min(max, value))
+        : fallback;
+}
+
+export function clampMixerTrack(raw: unknown): number {
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.min(MIXER_INSERT_COUNT, Math.round(raw)));
+}
+
+const VALID_DELAY_DIVISIONS = new Set<DelayDivision>(["1/4", "1/8", "1/8D", "1/16"]);
+
+export function createDefaultPluginParams<T extends MixerPluginType>(
+    type: T,
+): MixerPluginParamsByType[T] {
+    switch (type) {
+        case "eq":
+            return {
+                lowGainDb: 0,
+                midFreqHz: 1000,
+                midGainDb: 0,
+                highGainDb: 0,
+            } as MixerPluginParamsByType[T];
+        case "limiter":
+            return {
+                thresholdDb: -12,
+                ratio: 4,
+                releaseSec: 0.15,
+                makeupGainDb: 0,
+            } as MixerPluginParamsByType[T];
+        case "delay":
+            return {
+                division: "1/8",
+                feedback: 0.35,
+                toneHz: 4200,
+                mix: 0.25,
+            } as MixerPluginParamsByType[T];
+        case "reverb":
+            return {
+                lowCutHz: 180,
+                mix: 0.28,
+            } as MixerPluginParamsByType[T];
+        case "softclipper":
+            return {
+                drive: 2.5,
+                clipAmount: 0.55,
+                outputGain: 0.9,
+            } as MixerPluginParamsByType[T];
+    }
+}
+
+export function createMixerEffectSlot(type: MixerPluginType, id: string): MixerEffectSlot {
+    switch (type) {
+        case "eq":
+            return { id, type: "eq", enabled: true, params: createDefaultPluginParams("eq") };
+        case "limiter":
+            return { id, type: "limiter", enabled: true, params: createDefaultPluginParams("limiter") };
+        case "delay":
+            return { id, type: "delay", enabled: true, params: createDefaultPluginParams("delay") };
+        case "reverb":
+            return { id, type: "reverb", enabled: true, params: createDefaultPluginParams("reverb") };
+        case "softclipper":
+            return {
+                id,
+                type: "softclipper",
+                enabled: true,
+                params: createDefaultPluginParams("softclipper"),
+            };
+    }
+}
+
+export function normalizeMixerEffectSlot(raw: unknown, fallbackId: string): MixerEffectSlot | null {
+    if (!raw || typeof raw !== "object") return null;
+    const candidate = raw as Partial<MixerEffectSlot> & { params?: Record<string, unknown> };
+    const id =
+        typeof candidate.id === "string" && candidate.id.trim().length > 0
+            ? candidate.id.trim().slice(0, 48)
+            : fallbackId;
+    const enabled = typeof candidate.enabled === "boolean" ? candidate.enabled : true;
+    const p: Record<string, unknown> =
+        candidate.params && typeof candidate.params === "object"
+            ? (candidate.params as Record<string, unknown>)
+            : {};
+
+    switch (candidate.type) {
+        case "eq": {
+            const defaults = createDefaultPluginParams("eq");
+            const params: EqPluginParams = {
+                lowGainDb: clampMixerNum(p.lowGainDb, -12, 12, defaults.lowGainDb),
+                midFreqHz: clampMixerNum(p.midFreqHz, 250, 4000, defaults.midFreqHz),
+                midGainDb: clampMixerNum(p.midGainDb, -12, 12, defaults.midGainDb),
+                highGainDb: clampMixerNum(p.highGainDb, -12, 12, defaults.highGainDb),
+            };
+            return { id, type: "eq", enabled, params };
+        }
+        case "limiter": {
+            const defaults = createDefaultPluginParams("limiter");
+            const params: LimiterPluginParams = {
+                thresholdDb: clampMixerNum(p.thresholdDb, -36, 0, defaults.thresholdDb),
+                ratio: clampMixerNum(p.ratio, 1, 20, defaults.ratio),
+                releaseSec: clampMixerNum(p.releaseSec, 0.02, 1, defaults.releaseSec),
+                makeupGainDb: clampMixerNum(p.makeupGainDb, -6, 18, defaults.makeupGainDb),
+            };
+            return { id, type: "limiter", enabled, params };
+        }
+        case "delay": {
+            const defaults = createDefaultPluginParams("delay");
+            const rawDiv = typeof p.division === "string" ? (p.division as DelayDivision) : defaults.division;
+            const params: DelayPluginParams = {
+                division: VALID_DELAY_DIVISIONS.has(rawDiv) ? rawDiv : defaults.division,
+                feedback: clampMixerNum(p.feedback, 0, 0.85, defaults.feedback),
+                toneHz: clampMixerNum(p.toneHz, 400, 12000, defaults.toneHz),
+                mix: clampMixerNum(p.mix, 0, 1, defaults.mix),
+            };
+            return { id, type: "delay", enabled, params };
+        }
+        case "reverb": {
+            const defaults = createDefaultPluginParams("reverb");
+            const params: ReverbPluginParams = {
+                lowCutHz: clampMixerNum(p.lowCutHz, 60, 1200, defaults.lowCutHz),
+                mix: clampMixerNum(p.mix, 0, 1, defaults.mix),
+            };
+            return { id, type: "reverb", enabled, params };
+        }
+        case "softclipper": {
+            const defaults = createDefaultPluginParams("softclipper");
+            const params: SoftClipperPluginParams = {
+                drive: clampMixerNum(p.drive, 1, 10, defaults.drive),
+                clipAmount: clampMixerNum(p.clipAmount, 0, 1, defaults.clipAmount),
+                outputGain: clampMixerNum(p.outputGain, 0.25, 1.5, defaults.outputGain),
+            };
+            return { id, type: "softclipper", enabled, params };
+        }
+        default:
+            return null;
+    }
+}
+
+export function createDefaultMixerInsert(id: number): MixerInsert {
+    const safeId = clampMixerTrack(id);
+    return {
+        id: safeId,
+        name: safeId === 0 ? "Master" : `Insert ${safeId}`,
+        volume: 1.0,
+        pan: 0,
+        muted: false,
+        solo: false,
+        effects: [],
+    };
+}
+
+export function createDefaultMixerState(): MixerState {
+    const inserts: Record<number, MixerInsert> = {};
+    for (let id = 0; id <= MIXER_INSERT_COUNT; id += 1) {
+        inserts[id] = createDefaultMixerInsert(id);
+    }
+    return { inserts };
+}
+
+export function normalizeMixerState(raw?: MixerState | null): MixerState {
+    const defaults = createDefaultMixerState();
+    if (!raw || typeof raw !== "object" || !raw.inserts || typeof raw.inserts !== "object") {
+        return defaults;
+    }
+
+    const rawInserts = raw.inserts as Record<string | number, Partial<MixerInsert> | undefined>;
+    for (let id = 0; id <= MIXER_INSERT_COUNT; id += 1) {
+        const candidate = rawInserts[id] ?? rawInserts[String(id)];
+        if (!candidate || typeof candidate !== "object") continue;
+
+        const base = defaults.inserts[id]!;
+        const rawName = typeof candidate.name === "string" ? candidate.name.trim().slice(0, 24) : "";
+        const rawEffects = Array.isArray(candidate.effects) ? candidate.effects : [];
+        const effects: MixerEffectSlot[] = [];
+
+        for (let i = 0; i < rawEffects.length && effects.length < MIXER_MAX_FX_SLOTS; i += 1) {
+            const normalized = normalizeMixerEffectSlot(rawEffects[i], `fx-${id}-${i + 1}`);
+            if (normalized) {
+                effects.push(normalized);
+            }
+        }
+
+        defaults.inserts[id] = {
+            id,
+            name: rawName.length > 0 ? rawName : base.name,
+            volume: clampMixerNum(candidate.volume, 0, 1.25, 1.0),
+            pan: clampMixerNum(candidate.pan, -1, 1, 0),
+            muted: Boolean(candidate.muted),
+            solo: id === 0 ? false : Boolean(candidate.solo),
+            effects,
+        };
+    }
+
+    return defaults;
 }
 
 const VALID_SHARE_THEMES = new Set<SharedPreviewThemeId>([
@@ -954,6 +1167,7 @@ export function sanitizeSharedPreviewInput(
         songGrid,
         totalBars,
         shaderUniforms,
+        ...(input.mixer ? { mixer: normalizeMixerState(input.mixer) } : {}),
         allowExport: Boolean(input.allowExport),
         ...(studioInviteUrl ? { studioInviteUrl } : {}),
     };
@@ -988,6 +1202,7 @@ export function sharedPreviewToRoomSnapshot(snapshot: SharedPreviewSnapshot): Ro
             activePatternId,
         },
         shaderUniforms: snapshot.shaderUniforms,
+        ...(snapshot.mixer ? { mixer: normalizeMixerState(snapshot.mixer) } : {}),
         presence: [],
         chatMessages: [],
     });

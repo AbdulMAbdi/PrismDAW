@@ -1,5 +1,6 @@
 import { BoothPanel } from "@/components/daw/BoothPanel";
 import { ChannelRack } from "@/components/daw/ChannelRack";
+import { MixerPanel } from "@/components/daw/MixerPanel";
 import { PatternBar } from "@/components/daw/PatternBar";
 import { PianoRoll } from "@/components/daw/PianoRoll";
 import { RoomSidebar } from "@/components/daw/RoomSidebar";
@@ -25,6 +26,7 @@ export default async function RoomPage({ params }: RoomPageProps) {
             <ShaderPanel />
             <PatternBar />
             <ChannelRack />
+            <MixerPanel />
             <PianoRoll />
             <SongGrid />
             <BoothPanel />

@@ -3,6 +3,7 @@
 import { useRef, useState, type DragEvent, type WheelEvent } from "react";
 import {
   isMelodicChannel,
+  MIXER_INSERT_COUNT,
   PIANO_ROLL_MAX_MIDI,
   PIANO_ROLL_MIN_MIDI,
   resolveChannelPatternVolume,
@@ -98,6 +99,7 @@ export function ChannelRack() {
   const removeChannel = useJamStore((s) => s.removeChannel);
   const reorderChannels = useJamStore((s) => s.reorderChannels);
   const setChannelVolume = useJamStore((s) => s.setChannelVolume);
+  const setChannelMixerTrack = useJamStore((s) => s.setChannelMixerTrack);
   const fillEveryNSteps = useJamStore((s) => s.fillEveryNSteps);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
@@ -112,7 +114,7 @@ export function ChannelRack() {
   const patternChannels = resolvePatternChannels(activePattern, channels);
 
   const handlePreviewChannel = async (channel: Channel) => {
-    const { audioCtx, synth } = getAudioEngine();
+    const { audioCtx, synth, mixer } = getAudioEngine();
     if (audioCtx.state === "suspended") {
       await audioCtx.resume();
     }
@@ -121,21 +123,25 @@ export function ChannelRack() {
     const c4Hz = midiToFrequency(60);
     const vol = resolveChannelPatternVolume(activePattern, channel);
     const rev = activePattern.reverbByChannel?.[channel.id] ?? 0;
+    const insertTarget =
+      (channel.mixerTrack ?? 0) > 0 ? mixer.getInsertInput(channel.mixerTrack!) : null;
 
-    if (channel.kind === "kick") synth.triggerKick(now, 0.9 * vol, rev);
-    else if (channel.kind === "snare") synth.triggerSnare(now, 0.9 * vol, rev);
-    else if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9 * vol, rev);
-    else if (channel.kind === "percussion") {
-      synth.triggerPercussion(channel.instrumentId ?? channel.id, now, 0.9 * vol, rev);
-    } else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
-    else if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85 * vol, rev);
-    else if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85 * vol, rev);
-    else if (channel.kind === "bass") {
-      const c2Hz = midiToFrequency(36);
-      synth.triggerBass(channel.instrumentId ?? "sub-bass", now, c2Hz, 0.5, 0.9 * vol, rev);
-    } else if (channel.kind === "melodic") {
-      synth.triggerMelodic(channel.instrumentId ?? channel.id, now, c4Hz, 0.45, 0.85 * vol, rev);
-    } else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
+    synth.withTargetOutput(insertTarget, () => {
+      if (channel.kind === "kick") synth.triggerKick(now, 0.9 * vol, rev);
+      else if (channel.kind === "snare") synth.triggerSnare(now, 0.9 * vol, rev);
+      else if (channel.kind === "hihat") synth.triggerHiHat(now, 0.9 * vol, rev);
+      else if (channel.kind === "percussion") {
+        synth.triggerPercussion(channel.instrumentId ?? channel.id, now, 0.9 * vol, rev);
+      } else if (channel.kind === "synth") synth.triggerSynthNote(now, 220, 0.4, 0.85 * vol, rev);
+      else if (channel.kind === "piano") synth.triggerPiano(now, c4Hz, 0.4, 0.85 * vol, rev);
+      else if (channel.kind === "guitar") synth.triggerGuitar(now, c4Hz, 0.5, 0.85 * vol, rev);
+      else if (channel.kind === "bass") {
+        const c2Hz = midiToFrequency(36);
+        synth.triggerBass(channel.instrumentId ?? "sub-bass", now, c2Hz, 0.5, 0.9 * vol, rev);
+      } else if (channel.kind === "melodic") {
+        synth.triggerMelodic(channel.instrumentId ?? channel.id, now, c4Hz, 0.45, 0.85 * vol, rev);
+      } else synth.triggerSynthNote(now, c4Hz, 0.4, 0.7 * vol, rev);
+    });
   };
 
   const handleFillEveryN = (channelId: string, stepInterval: number, offset = 0) => {
@@ -276,7 +282,7 @@ export function ChannelRack() {
         <div
           ref={leftRailRef}
           onWheel={handleLeftRailWheel}
-          className="z-20 max-h-72 w-[184px] shrink-0 space-y-2 overflow-y-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2 pb-4 shadow-[4px_0_12px_-6px_rgba(0,0,0,0.35)] sm:max-h-80 md:w-[392px] md:pr-2.5"
+          className="z-20 max-h-72 w-[184px] shrink-0 space-y-2 overflow-y-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-2 pb-4 shadow-[4px_0_12px_-6px_rgba(0,0,0,0.35)] sm:max-h-80 md:w-[436px] md:pr-2.5"
         >
             {orderedChannels.map((channel, index) => {
               const isMelodic = isMelodicChannel(channel);
@@ -323,6 +329,32 @@ export function ChannelRack() {
                   >
                     <DragHandleIcon className="h-3.5 w-3" />
                   </span>
+
+                  {/* Desktop FL-Style Mixer Insert Selector (-- = Master, 1..12 = Insert) */}
+                  <select
+                    aria-label={`${channel.name} mixer insert`}
+                    title={
+                      (channel.mixerTrack ?? 0) === 0
+                        ? "Routed to Master (--) — select Insert 1–12"
+                        : `Routed to Mixer Insert ${channel.mixerTrack}`
+                    }
+                    value={channel.mixerTrack ?? 0}
+                    onChange={(e) =>
+                      setChannelMixerTrack(channel.id, Number(e.target.value), activePattern.id)
+                    }
+                    className={`hidden h-9 w-[38px] shrink-0 cursor-pointer rounded-md border bg-[var(--bg-control)] px-1 text-center font-mono text-[10px] font-bold transition focus:border-[var(--accent-primary)] focus:outline-none md:inline-block ${
+                      (channel.mixerTrack ?? 0) > 0
+                        ? "border-[var(--accent-primary)]/60 text-[var(--accent-primary)]"
+                        : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <option value={0}>--</option>
+                    {Array.from({ length: MIXER_INSERT_COUNT }, (_, idx) => (
+                      <option key={idx + 1} value={idx + 1}>
+                        {idx + 1}
+                      </option>
+                    ))}
+                  </select>
 
                   {/* Instrument Name + Color Dot (Audition Button) */}
                   <button
@@ -685,8 +717,31 @@ export function ChannelRack() {
               </button>
             </div>
 
-            {/* Volume & Reverb Sliders */}
+            {/* Mixer Insert Routing + Volume & Reverb Sliders */}
             <div className="space-y-3">
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)]">
+                <span>Mixer Insert</span>
+                <select
+                  aria-label={`${settingsChannel.name} mixer insert`}
+                  value={settingsChannel.mixerTrack ?? 0}
+                  onChange={(e) =>
+                    setChannelMixerTrack(
+                      settingsChannel.id,
+                      Number(e.target.value),
+                      activePattern.id,
+                    )
+                  }
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+                >
+                  <option value={0}>-- (Master)</option>
+                  {Array.from({ length: MIXER_INSERT_COUNT }, (_, idx) => (
+                    <option key={idx + 1} value={idx + 1}>
+                      Insert {idx + 1}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
               <label className="block space-y-1.5">
                 <span className="flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
                   <span>Volume (VOL)</span>

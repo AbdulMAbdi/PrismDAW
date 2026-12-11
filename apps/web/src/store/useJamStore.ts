@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import {
+  clampMixerTrack,
   clampPianoMidi,
   cloneChannelMap,
+  createDefaultMixerState,
+  createMixerEffectSlot,
+  normalizeMixerEffectSlot,
+  normalizeMixerState,
   normalizePianoNoteTiming,
   PIANO_ROLL_MIN_STEP_SIZE,
   roundStep,
@@ -13,6 +18,7 @@ import {
   getSongDisplayTitle,
   INSTRUMENT_CATALOG,
   isMelodicChannel,
+  MIXER_MAX_FX_SLOTS,
   normalizeRoomSnapshot,
   resolveChannelPatternVolume,
   resolvePatternChannels,
@@ -24,6 +30,10 @@ import type {
   ChatMessage,
   ClientMessage,
   ConnectionStatus,
+  MixerEffectSlot,
+  MixerInsert,
+  MixerPluginType,
+  MixerState,
   Pattern,
   PianoNote,
   PlaybackMode,
@@ -287,6 +297,9 @@ export interface JamStoreState {
   activeSongBrushBoothClipId: string | null;
   transport: TransportState;
   shaderUniforms: ShaderUniforms;
+  mixer: MixerState;
+  isMixerOpen: boolean;
+  selectedMixerInsertId: number;
   presence: PresenceUser[];
   chatMessages: ChatMessage[];
   connectionStatus: ConnectionStatus;
@@ -326,6 +339,22 @@ export interface JamStoreState {
   removeChannel: (channelId: string, patternId?: string) => void;
   reorderChannels: (channelIds: string[], patternId?: string) => void;
   setChannelVolume: (channelId: string, volume: number, patternId?: string) => void;
+  setChannelMixerTrack: (channelId: string, mixerTrack: number, patternId?: string) => void;
+  toggleMixerOpen: () => void;
+  setMixerOpen: (open: boolean) => void;
+  selectMixerInsert: (insertId: number) => void;
+  updateMixerInsert: (
+    insertId: number,
+    patch: Partial<Pick<MixerInsert, "name" | "volume" | "pan" | "muted" | "solo">>,
+  ) => void;
+  addMixerEffect: (insertId: number, type: MixerPluginType) => void;
+  removeMixerEffect: (insertId: number, effectId: string) => void;
+  toggleMixerEffect: (insertId: number, effectId: string) => void;
+  updateMixerEffectParams: (
+    insertId: number,
+    effectId: string,
+    paramsPatch: Record<string, unknown>,
+  ) => void;
   renamePattern: (patternId: string, name: string) => void;
   renameSong: (title: string) => void;
   selectPianoChannel: (channelId: string) => void;
@@ -371,6 +400,9 @@ export const useJamStore = create<JamStoreState>((set) => ({
   activeSongBrushBoothClipId: null,
   transport: initialSnapshot.transport,
   shaderUniforms: initialSnapshot.shaderUniforms,
+  mixer: createDefaultMixerState(),
+  isMixerOpen: false,
+  selectedMixerInsertId: 0,
   presence: [],
   chatMessages: [],
   connectionStatus: "disconnected",
@@ -410,6 +442,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
               : fallbackPatternId,
         },
         shaderUniforms: draft.shaderUniforms,
+        mixer: normalizeMixerState(draft.mixer),
         selectedPianoChannelId: validPianoChannel,
       };
     }),
@@ -445,6 +478,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         ? state.selectedPianoChannelId
         : findFallbackPianoChannelId(normalizedChannels);
 
+      const nextMixer = normalizeMixerState(snap.mixer);
       emitClientMessage({
         type: "ROOM_STATE_REPLACE",
         snapshot: {
@@ -454,6 +488,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
           songClips: snap.songClips,
           transport: nextTransport,
           shaderUniforms: snap.shaderUniforms,
+          mixer: nextMixer,
         },
       });
 
@@ -464,6 +499,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
         songClips: snap.songClips,
         transport: nextTransport,
         shaderUniforms: snap.shaderUniforms,
+        mixer: nextMixer,
         chatMessages: snap.chatMessages ?? state.chatMessages,
         selectedPianoChannelId: validPianoChannel,
         lastAppliedSeq: state.lastAppliedSeq + 1,
@@ -1355,6 +1391,235 @@ export const useJamStore = create<JamStoreState>((set) => ({
       };
     }),
 
+  setChannelMixerTrack: (channelId, mixerTrack, patternId) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const targetPatternId = patternId ?? state.transport.activePatternId;
+      if (!targetPatternId) return state;
+      const pattern = state.patterns[targetPatternId];
+      if (!pattern) return state;
+
+      const patternChannels = resolvePatternChannels(pattern, state.channels);
+      const channel = patternChannels[channelId];
+      if (!channel) return state;
+
+      const safeTrack = clampMixerTrack(mixerTrack);
+      if ((channel.mixerTrack ?? 0) === safeTrack) return state;
+
+      const nextPatternChannels: Record<string, Channel> = {
+        ...cloneChannelMap(patternChannels),
+        [channelId]: {
+          ...channel,
+          mixerTrack: safeTrack,
+        },
+      };
+
+      emitClientMessage({
+        type: "CHANNEL_MIXER_ROUTE_UPDATE",
+        patternId: targetPatternId,
+        channelId,
+        mixerTrack: safeTrack,
+      });
+
+      return {
+        channels:
+          targetPatternId === state.transport.activePatternId
+            ? cloneChannelMap(nextPatternChannels)
+            : state.channels,
+        patterns: {
+          ...state.patterns,
+          [targetPatternId]: {
+            ...pattern,
+            channels: nextPatternChannels,
+          },
+        },
+      };
+    }),
+
+  toggleMixerOpen: () => set((state) => ({ isMixerOpen: !state.isMixerOpen })),
+  setMixerOpen: (isMixerOpen) => set({ isMixerOpen }),
+  selectMixerInsert: (insertId) => set({ selectedMixerInsertId: clampMixerTrack(insertId) }),
+
+  updateMixerInsert: (insertId, patch) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const safeId = clampMixerTrack(insertId);
+      const existing = state.mixer.inserts[safeId];
+      if (!existing) return state;
+
+      const cleanPatch: Partial<Pick<MixerInsert, "name" | "volume" | "pan" | "muted" | "solo">> = {};
+      if (typeof patch.name === "string") {
+        const trimmed = patch.name.trim().slice(0, 24);
+        if (trimmed.length > 0) cleanPatch.name = trimmed;
+      }
+      if (typeof patch.volume === "number" && Number.isFinite(patch.volume)) {
+        cleanPatch.volume = Math.max(0, Math.min(1.25, patch.volume));
+      }
+      if (typeof patch.pan === "number" && Number.isFinite(patch.pan)) {
+        cleanPatch.pan = Math.max(-1, Math.min(1, patch.pan));
+      }
+      if (typeof patch.muted === "boolean") {
+        cleanPatch.muted = patch.muted;
+      }
+      if (typeof patch.solo === "boolean" && safeId !== 0) {
+        cleanPatch.solo = patch.solo;
+      }
+
+      if (Object.keys(cleanPatch).length === 0) return state;
+
+      emitClientMessage({
+        type: "MIXER_INSERT_UPDATE",
+        insertId: safeId,
+        patch: cleanPatch,
+      });
+
+      return {
+        mixer: {
+          inserts: {
+            ...state.mixer.inserts,
+            [safeId]: {
+              ...existing,
+              ...cleanPatch,
+            },
+          },
+        },
+      };
+    }),
+
+  addMixerEffect: (insertId, type) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const safeId = clampMixerTrack(insertId);
+      const existing = state.mixer.inserts[safeId];
+      if (!existing || existing.effects.length >= MIXER_MAX_FX_SLOTS) return state;
+
+      const nextSlot = createMixerEffectSlot(type, createEntityId("fx"));
+      const nextEffects = [...existing.effects, nextSlot];
+
+      emitClientMessage({
+        type: "MIXER_FX_UPDATE",
+        insertId: safeId,
+        effects: nextEffects,
+      });
+
+      return {
+        mixer: {
+          inserts: {
+            ...state.mixer.inserts,
+            [safeId]: {
+              ...existing,
+              effects: nextEffects,
+            },
+          },
+        },
+      };
+    }),
+
+  removeMixerEffect: (insertId, effectId) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const safeId = clampMixerTrack(insertId);
+      const existing = state.mixer.inserts[safeId];
+      if (!existing) return state;
+
+      const nextEffects = existing.effects.filter((fx) => fx.id !== effectId);
+      if (nextEffects.length === existing.effects.length) return state;
+
+      emitClientMessage({
+        type: "MIXER_FX_UPDATE",
+        insertId: safeId,
+        effects: nextEffects,
+      });
+
+      return {
+        mixer: {
+          inserts: {
+            ...state.mixer.inserts,
+            [safeId]: {
+              ...existing,
+              effects: nextEffects,
+            },
+          },
+        },
+      };
+    }),
+
+  toggleMixerEffect: (insertId, effectId) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const safeId = clampMixerTrack(insertId);
+      const existing = state.mixer.inserts[safeId];
+      if (!existing) return state;
+
+      let changed = false;
+      const nextEffects: MixerEffectSlot[] = existing.effects.map((fx) => {
+        if (fx.id !== effectId) return fx;
+        changed = true;
+        return { ...fx, enabled: !fx.enabled } as MixerEffectSlot;
+      });
+      if (!changed) return state;
+
+      emitClientMessage({
+        type: "MIXER_FX_UPDATE",
+        insertId: safeId,
+        effects: nextEffects,
+      });
+
+      return {
+        mixer: {
+          inserts: {
+            ...state.mixer.inserts,
+            [safeId]: {
+              ...existing,
+              effects: nextEffects,
+            },
+          },
+        },
+      };
+    }),
+
+  updateMixerEffectParams: (insertId, effectId, paramsPatch) =>
+    set((state) => {
+      if (isLocalUserSpectator(state)) return state;
+      const safeId = clampMixerTrack(insertId);
+      const existing = state.mixer.inserts[safeId];
+      if (!existing) return state;
+
+      let changed = false;
+      const nextEffects: MixerEffectSlot[] = existing.effects.map((fx) => {
+        if (fx.id !== effectId) return fx;
+        const normalized = normalizeMixerEffectSlot(
+          {
+            ...fx,
+            params: { ...fx.params, ...paramsPatch },
+          },
+          fx.id,
+        );
+        if (!normalized) return fx;
+        changed = true;
+        return normalized;
+      });
+      if (!changed) return state;
+
+      emitClientMessage({
+        type: "MIXER_FX_UPDATE",
+        insertId: safeId,
+        effects: nextEffects,
+      });
+
+      return {
+        mixer: {
+          inserts: {
+            ...state.mixer.inserts,
+            [safeId]: {
+              ...existing,
+              effects: nextEffects,
+            },
+          },
+        },
+      };
+    }),
+
   renamePattern: (patternId, name) =>
     set((state) => {
       if (isLocalUserSpectator(state)) return state;
@@ -1438,6 +1703,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
                   songBar: 0,
                 },
                 shaderUniforms: state.shaderUniforms,
+                mixer: state.mixer,
               },
             });
 
@@ -1474,6 +1740,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
                 fallbackPatternId,
             },
             shaderUniforms: snapshot.shaderUniforms,
+            mixer: normalizeMixerState(snapshot.mixer),
             presence: snapshot.presence,
             chatMessages: snapshot.chatMessages,
             hostUserId: snapshot.hostUserId ?? state.hostUserId,
@@ -1947,6 +2214,89 @@ export const useJamStore = create<JamStoreState>((set) => ({
                 volumeByChannel: {
                   ...(pattern.volumeByChannel ?? {}),
                   [message.channelId]: clampedVolume,
+                },
+              },
+            },
+          };
+        }
+
+        case "CHANNEL_MIXER_ROUTE_UPDATE": {
+          const pattern = state.patterns[message.patternId];
+          if (!pattern) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const patternChannels = resolvePatternChannels(pattern, state.channels);
+          const channel = patternChannels[message.channelId];
+          if (!channel) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const safeTrack = clampMixerTrack(message.mixerTrack);
+          const nextPatternChannels: Record<string, Channel> = {
+            ...cloneChannelMap(patternChannels),
+            [message.channelId]: {
+              ...channel,
+              mixerTrack: safeTrack,
+            },
+          };
+          return {
+            lastAppliedSeq: message.seq,
+            channels:
+              message.patternId === state.transport.activePatternId
+                ? cloneChannelMap(nextPatternChannels)
+                : state.channels,
+            patterns: {
+              ...state.patterns,
+              [message.patternId]: {
+                ...pattern,
+                channels: nextPatternChannels,
+              },
+            },
+          };
+        }
+
+        case "MIXER_INSERT_UPDATE": {
+          const safeId = clampMixerTrack(message.insertId);
+          const existing = state.mixer.inserts[safeId];
+          if (!existing) {
+            return { lastAppliedSeq: message.seq };
+          }
+          return {
+            lastAppliedSeq: message.seq,
+            mixer: {
+              inserts: {
+                ...state.mixer.inserts,
+                [safeId]: {
+                  ...existing,
+                  ...message.patch,
+                },
+              },
+            },
+          };
+        }
+
+        case "MIXER_FX_UPDATE": {
+          const safeId = clampMixerTrack(message.insertId);
+          const existing = state.mixer.inserts[safeId];
+          if (!existing || !Array.isArray(message.effects)) {
+            return { lastAppliedSeq: message.seq };
+          }
+          const normalizedEffects: MixerEffectSlot[] = [];
+          for (
+            let i = 0;
+            i < message.effects.length && normalizedEffects.length < MIXER_MAX_FX_SLOTS;
+            i += 1
+          ) {
+            const slot = normalizeMixerEffectSlot(message.effects[i], `fx-${safeId}-${i + 1}`);
+            if (slot) normalizedEffects.push(slot);
+          }
+          return {
+            lastAppliedSeq: message.seq,
+            mixer: {
+              inserts: {
+                ...state.mixer.inserts,
+                [safeId]: {
+                  ...existing,
+                  effects: normalizedEffects,
                 },
               },
             },
