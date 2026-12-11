@@ -13,6 +13,19 @@ import type {
   MixerPluginType,
 } from "@prismdaw/shared";
 import { readMixerInsertPeak } from "@/audio/engineSingleton";
+import {
+  PRISM_BEAT_LOOP_OPTIONS,
+  PRISM_BEAT_MODES,
+} from "@/audio/prismBeatCurve";
+import {
+  DelayHardwareDisplay,
+  EqHardwareDisplay,
+  LimiterHardwareDisplay,
+  PrismBeatHardwareDisplay,
+  ReverbHardwareDisplay,
+  SoftClipperHardwareDisplay,
+} from "@/components/daw/MixerPluginDisplays";
+import { RotaryKnob } from "@/components/daw/RotaryKnob";
 import { useJamStore } from "@/store/useJamStore";
 
 const INSERT_IDS = Array.from({ length: MIXER_INSERT_COUNT }, (_, i) => i + 1);
@@ -28,6 +41,16 @@ function formatPanLabel(pan: number): string {
   return pan < 0 ? `${pct}L` : `${pct}R`;
 }
 
+function formatSignedDb(db: number): string {
+  const rounded = db.toFixed(1);
+  return db > 0 ? `+${rounded} dB` : `${rounded} dB`;
+}
+
+function formatHzShort(hz: number): string {
+  if (hz >= 1000) return `${(hz / 1000).toFixed(1)} kHz`;
+  return `${Math.round(hz)} Hz`;
+}
+
 function PluginParamsEditor({
   insertId,
   slot,
@@ -40,157 +63,129 @@ function PluginParamsEditor({
   switch (slot.type) {
     case "eq":
       return (
-        <div className="grid grid-cols-2 gap-2 pt-2 text-[11px]">
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Low (100Hz)</span>
-              <span className="font-mono">{slot.params.lowGainDb.toFixed(1)} dB</span>
-            </span>
-            <input
-              type="range"
-              min={-12}
-              max={12}
-              step={0.5}
+        <div className="space-y-2.5 pt-2">
+          <EqHardwareDisplay
+            params={slot.params}
+            onChange={(patch) => updateMixerEffectParams(insertId, slot.id, patch)}
+          />
+          <div className="grid grid-cols-4 gap-1.5">
+            <RotaryKnob
+              label="Low"
               value={slot.params.lowGainDb}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { lowGainDb: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>High (8kHz)</span>
-              <span className="font-mono">{slot.params.highGainDb.toFixed(1)} dB</span>
-            </span>
-            <input
-              type="range"
               min={-12}
               max={12}
               step={0.5}
-              value={slot.params.highGainDb}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { highGainDb: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0}
+              bipolar
+              accent="cyan"
+              formatValue={formatSignedDb}
+              onChange={(lowGainDb) => updateMixerEffectParams(insertId, slot.id, { lowGainDb })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Mid Freq</span>
-              <span className="font-mono">{Math.round(slot.params.midFreqHz)} Hz</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Mid Freq"
+              value={slot.params.midFreqHz}
               min={250}
               max={4000}
               step={25}
-              value={slot.params.midFreqHz}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { midFreqHz: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={1000}
+              accent="violet"
+              formatValue={formatHzShort}
+              onChange={(midFreqHz) => updateMixerEffectParams(insertId, slot.id, { midFreqHz })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Mid Gain</span>
-              <span className="font-mono">{slot.params.midGainDb.toFixed(1)} dB</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Mid Gain"
+              value={slot.params.midGainDb}
               min={-12}
               max={12}
               step={0.5}
-              value={slot.params.midGainDb}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { midGainDb: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0}
+              bipolar
+              accent="violet"
+              formatValue={formatSignedDb}
+              onChange={(midGainDb) => updateMixerEffectParams(insertId, slot.id, { midGainDb })}
             />
-          </label>
+            <RotaryKnob
+              label="High"
+              value={slot.params.highGainDb}
+              min={-12}
+              max={12}
+              step={0.5}
+              defaultValue={0}
+              bipolar
+              accent="amber"
+              formatValue={formatSignedDb}
+              onChange={(highGainDb) => updateMixerEffectParams(insertId, slot.id, { highGainDb })}
+            />
+          </div>
         </div>
       );
 
     case "limiter":
       return (
-        <div className="grid grid-cols-2 gap-2 pt-2 text-[11px]">
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Threshold</span>
-              <span className="font-mono">{slot.params.thresholdDb.toFixed(0)} dB</span>
-            </span>
-            <input
-              type="range"
+        <div className="space-y-2.5 pt-2">
+          <LimiterHardwareDisplay insertId={insertId} slotId={slot.id} params={slot.params} />
+          <div className="grid grid-cols-4 gap-1.5">
+            <RotaryKnob
+              label="Thresh"
+              value={slot.params.thresholdDb}
               min={-36}
               max={0}
               step={1}
-              value={slot.params.thresholdDb}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { thresholdDb: Number(e.target.value) })
+              defaultValue={-12}
+              accent="cyan"
+              formatValue={(v) => `${v.toFixed(0)} dB`}
+              onChange={(thresholdDb) =>
+                updateMixerEffectParams(insertId, slot.id, { thresholdDb })
               }
-              className="daw-range h-1.5 w-full"
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Ratio</span>
-              <span className="font-mono">{slot.params.ratio.toFixed(1)}:1</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Ratio"
+              value={slot.params.ratio}
               min={1}
               max={20}
               step={0.5}
-              value={slot.params.ratio}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { ratio: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={4}
+              accent="violet"
+              formatValue={(v) => `${v.toFixed(1)}:1`}
+              onChange={(ratio) => updateMixerEffectParams(insertId, slot.id, { ratio })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Release</span>
-              <span className="font-mono">{Math.round(slot.params.releaseSec * 1000)} ms</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Release"
+              value={slot.params.releaseSec}
               min={0.02}
               max={1}
               step={0.02}
-              value={slot.params.releaseSec}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { releaseSec: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0.15}
+              accent="theme"
+              formatValue={(v) => `${Math.round(v * 1000)} ms`}
+              onChange={(releaseSec) => updateMixerEffectParams(insertId, slot.id, { releaseSec })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Makeup</span>
-              <span className="font-mono">{slot.params.makeupGainDb.toFixed(1)} dB</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Makeup"
+              value={slot.params.makeupGainDb}
               min={-6}
               max={18}
               step={0.5}
-              value={slot.params.makeupGainDb}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { makeupGainDb: Number(e.target.value) })
+              defaultValue={0}
+              bipolar
+              accent="amber"
+              formatValue={formatSignedDb}
+              onChange={(makeupGainDb) =>
+                updateMixerEffectParams(insertId, slot.id, { makeupGainDb })
               }
-              className="daw-range h-1.5 w-full"
             />
-          </label>
+          </div>
         </div>
       );
 
     case "delay":
       return (
-        <div className="space-y-2 pt-2 text-[11px]">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[var(--text-muted)]">Sync Time</span>
+        <div className="space-y-2.5 pt-2">
+          <DelayHardwareDisplay params={slot.params} />
+          <div className="flex items-center justify-between gap-1 text-[10px]">
+            <span className="font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              Sync
+            </span>
             <div className="flex items-center gap-1">
               {DELAY_DIVISIONS.map((div) => (
                 <button
@@ -209,155 +204,190 @@ function PluginParamsEditor({
             </div>
           </div>
           <div className="grid grid-cols-3 gap-2">
-            <label className="space-y-1">
-              <span className="flex justify-between text-[var(--text-muted)]">
-                <span>Fdbk</span>
-                <span className="font-mono">{Math.round(slot.params.feedback * 100)}%</span>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={0.85}
-                step={0.05}
-                value={slot.params.feedback}
-                onChange={(e) =>
-                  updateMixerEffectParams(insertId, slot.id, { feedback: Number(e.target.value) })
-                }
-                className="daw-range h-1.5 w-full"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="flex justify-between text-[var(--text-muted)]">
-                <span>Tone</span>
-                <span className="font-mono">{(slot.params.toneHz / 1000).toFixed(1)}k</span>
-              </span>
-              <input
-                type="range"
-                min={400}
-                max={12000}
-                step={200}
-                value={slot.params.toneHz}
-                onChange={(e) =>
-                  updateMixerEffectParams(insertId, slot.id, { toneHz: Number(e.target.value) })
-                }
-                className="daw-range h-1.5 w-full"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="flex justify-between text-[var(--text-muted)]">
-                <span>Mix</span>
-                <span className="font-mono">{Math.round(slot.params.mix * 100)}%</span>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={slot.params.mix}
-                onChange={(e) =>
-                  updateMixerEffectParams(insertId, slot.id, { mix: Number(e.target.value) })
-                }
-                className="daw-range h-1.5 w-full"
-              />
-            </label>
+            <RotaryKnob
+              label="Feedback"
+              value={slot.params.feedback}
+              min={0}
+              max={0.85}
+              step={0.05}
+              defaultValue={0.35}
+              accent="cyan"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(feedback) => updateMixerEffectParams(insertId, slot.id, { feedback })}
+            />
+            <RotaryKnob
+              label="Tone"
+              value={slot.params.toneHz}
+              min={400}
+              max={12000}
+              step={200}
+              defaultValue={4200}
+              accent="amber"
+              formatValue={formatHzShort}
+              onChange={(toneHz) => updateMixerEffectParams(insertId, slot.id, { toneHz })}
+            />
+            <RotaryKnob
+              label="Mix"
+              value={slot.params.mix}
+              min={0}
+              max={1}
+              step={0.05}
+              defaultValue={0.25}
+              accent="violet"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(mix) => updateMixerEffectParams(insertId, slot.id, { mix })}
+            />
           </div>
         </div>
       );
 
     case "reverb":
       return (
-        <div className="grid grid-cols-2 gap-2 pt-2 text-[11px]">
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Low-Cut</span>
-              <span className="font-mono">{Math.round(slot.params.lowCutHz)} Hz</span>
-            </span>
-            <input
-              type="range"
+        <div className="space-y-2.5 pt-2">
+          <ReverbHardwareDisplay params={slot.params} />
+          <div className="grid grid-cols-2 gap-3 px-4">
+            <RotaryKnob
+              label="Low-Cut"
+              value={slot.params.lowCutHz}
               min={60}
               max={1200}
               step={20}
-              value={slot.params.lowCutHz}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { lowCutHz: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={180}
+              accent="amber"
+              formatValue={formatHzShort}
+              onChange={(lowCutHz) => updateMixerEffectParams(insertId, slot.id, { lowCutHz })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Wet Mix</span>
-              <span className="font-mono">{Math.round(slot.params.mix * 100)}%</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Mix"
+              value={slot.params.mix}
               min={0}
               max={1}
               step={0.05}
-              value={slot.params.mix}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { mix: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0.28}
+              accent="violet"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(mix) => updateMixerEffectParams(insertId, slot.id, { mix })}
             />
-          </label>
+          </div>
         </div>
       );
 
     case "softclipper":
       return (
-        <div className="grid grid-cols-3 gap-2 pt-2 text-[11px]">
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Drive</span>
-              <span className="font-mono">{slot.params.drive.toFixed(1)}x</span>
-            </span>
-            <input
-              type="range"
+        <div className="space-y-2.5 pt-2">
+          <SoftClipperHardwareDisplay params={slot.params} />
+          <div className="grid grid-cols-3 gap-2">
+            <RotaryKnob
+              label="Drive"
+              value={slot.params.drive}
               min={1}
               max={10}
               step={0.2}
-              value={slot.params.drive}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { drive: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={2.5}
+              accent="amber"
+              formatValue={(v) => `${v.toFixed(1)}x`}
+              onChange={(drive) => updateMixerEffectParams(insertId, slot.id, { drive })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Clip</span>
-              <span className="font-mono">{Math.round(slot.params.clipAmount * 100)}%</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Clip"
+              value={slot.params.clipAmount}
               min={0}
               max={1}
               step={0.05}
-              value={slot.params.clipAmount}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { clipAmount: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0.55}
+              accent="cyan"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(clipAmount) => updateMixerEffectParams(insertId, slot.id, { clipAmount })}
             />
-          </label>
-          <label className="space-y-1">
-            <span className="flex justify-between text-[var(--text-muted)]">
-              <span>Trim</span>
-              <span className="font-mono">{Math.round(slot.params.outputGain * 100)}%</span>
-            </span>
-            <input
-              type="range"
+            <RotaryKnob
+              label="Output"
+              value={slot.params.outputGain}
               min={0.25}
               max={1.5}
               step={0.05}
-              value={slot.params.outputGain}
-              onChange={(e) =>
-                updateMixerEffectParams(insertId, slot.id, { outputGain: Number(e.target.value) })
-              }
-              className="daw-range h-1.5 w-full"
+              defaultValue={0.9}
+              accent="theme"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(outputGain) => updateMixerEffectParams(insertId, slot.id, { outputGain })}
             />
-          </label>
+          </div>
+        </div>
+      );
+
+    case "prismbeat":
+      return (
+        <div className="space-y-2.5 pt-2">
+          <PrismBeatHardwareDisplay params={slot.params} />
+
+          {/* Preset Mode Selector Pills */}
+          <div className="grid grid-cols-3 gap-1">
+            {PRISM_BEAT_MODES.map((item) => {
+              const isActive = slot.params.mode === item.mode;
+              return (
+                <button
+                  key={item.mode}
+                  type="button"
+                  onClick={() => updateMixerEffectParams(insertId, slot.id, { mode: item.mode })}
+                  className={`rounded-md border px-1.5 py-1 text-[10px] font-semibold transition ${
+                    isActive
+                      ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Loop Length Pills */}
+          <div className="flex items-center justify-between gap-2 text-[10px]">
+            <span className="font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              Loop (Bars)
+            </span>
+            <div className="flex items-center gap-1">
+              {PRISM_BEAT_LOOP_OPTIONS.map((len) => (
+                <button
+                  key={len}
+                  type="button"
+                  onClick={() => updateMixerEffectParams(insertId, slot.id, { loopLength: len })}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                    slot.params.loopLength === len
+                      ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {len}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Mix & Smooth Rotary Knobs */}
+          <div className="grid grid-cols-2 gap-3 px-4">
+            <RotaryKnob
+              label="Mix"
+              value={slot.params.mix}
+              min={0}
+              max={1}
+              step={0.05}
+              defaultValue={1.0}
+              accent="cyan"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(mix) => updateMixerEffectParams(insertId, slot.id, { mix })}
+            />
+            <RotaryKnob
+              label="Smooth"
+              value={slot.params.smooth}
+              min={0}
+              max={1}
+              step={0.05}
+              defaultValue={0.15}
+              accent="violet"
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(smooth) => updateMixerEffectParams(insertId, slot.id, { smooth })}
+            />
+          </div>
         </div>
       );
   }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  hasEnabledPrismBeatEffect,
   isMelodicChannel,
   isPercussionChannel,
   isSampledInstrumentId,
@@ -336,6 +337,7 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
 
   const stopPlayback = useCallback((resetPosition = false) => {
     schedulerRef.current?.stop();
+    mixerRef.current?.setTransportState(false, true);
     sampledRef.current?.stopAll();
     visualQueueRef.current.length = 0;
     setIsPlaying(false);
@@ -504,6 +506,9 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
     if (ctx.state === "suspended") {
       await ctx.resume();
     }
+    if (hasEnabledPrismBeatEffect(snapshot.mixer)) {
+      await mixer.ensurePrismBeatWorklet();
+    }
     if (sampledRoutesInSnapshot.length > 0) {
       if (!preloadPromiseRef.current) {
         setIsLoadingSamples(true);
@@ -517,10 +522,11 @@ export function SharedPreviewPlayer({ snapshot }: SharedPreviewPlayerProps) {
       }
       await preloadPromiseRef.current;
     }
+    mixer.setTransportState(true, true);
     setHasStartedOnce(true);
     setIsPlaying(true);
     scheduler.start();
-  }, [ensureAudioEngine, sampledRoutesInSnapshot]);
+  }, [ensureAudioEngine, sampledRoutesInSnapshot, snapshot.mixer]);
 
   const handleTogglePlay = () => {
     if (isPlaying) {

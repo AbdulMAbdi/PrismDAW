@@ -1,9 +1,25 @@
 export const MIXER_INSERT_COUNT = 12;
 export const MIXER_MAX_FX_SLOTS = 4;
 
-export type MixerPluginType = "eq" | "limiter" | "delay" | "reverb" | "softclipper";
+export type MixerPluginType =
+  | "eq"
+  | "limiter"
+  | "delay"
+  | "reverb"
+  | "softclipper"
+  | "prismbeat";
 
 export type DelayDivision = "1/4" | "1/8" | "1/8D" | "1/16";
+
+export type PrismBeatMode =
+  | "halftime"
+  | "reverse"
+  | "stutter"
+  | "pump"
+  | "gate"
+  | "tapestop";
+
+export type PrismBeatLoopLength = "1/2" | "1" | "2";
 
 export interface EqPluginParams {
   /** Low shelf gain at ~100 Hz (-12..+12 dB) */
@@ -54,12 +70,24 @@ export interface SoftClipperPluginParams {
   outputGain: number;
 }
 
+export interface PrismBeatParams {
+  /** Time/volume gate preset mode */
+  mode: PrismBeatMode;
+  /** Dry/wet mix (0..1, default 1.0) */
+  mix: number;
+  /** Loop length in bars ('1/2' | '1' | '2', default '1') */
+  loopLength: PrismBeatLoopLength;
+  /** Anti-click envelope smoothing / crossfade (0..1, default 0.15) */
+  smooth: number;
+}
+
 export type MixerPluginParamsByType = {
   eq: EqPluginParams;
   limiter: LimiterPluginParams;
   delay: DelayPluginParams;
   reverb: ReverbPluginParams;
   softclipper: SoftClipperPluginParams;
+  prismbeat: PrismBeatParams;
 };
 
 export type MixerEffectSlot =
@@ -67,7 +95,8 @@ export type MixerEffectSlot =
   | { id: string; type: "limiter"; enabled: boolean; params: LimiterPluginParams }
   | { id: string; type: "delay"; enabled: boolean; params: DelayPluginParams }
   | { id: string; type: "reverb"; enabled: boolean; params: ReverbPluginParams }
-  | { id: string; type: "softclipper"; enabled: boolean; params: SoftClipperPluginParams };
+  | { id: string; type: "softclipper"; enabled: boolean; params: SoftClipperPluginParams }
+  | { id: string; type: "prismbeat"; enabled: boolean; params: PrismBeatParams };
 
 export interface MixerInsert {
   /** 0 = Master, 1..12 = Inserts 1–12 */
@@ -124,5 +153,11 @@ export const MIXER_PLUGIN_CATALOG: readonly MixerPluginCatalogItem[] = [
     label: "Soft Clipper",
     shortLabel: "CLIP",
     description: "Warm analog-style saturation & drive with output trim",
+  },
+  {
+    type: "prismbeat",
+    label: "PrismBeat",
+    shortLabel: "BEAT",
+    description: "BPM-synced time & volume gate processor (Half-Time, Reverse, Tape Stop, Pump)",
   },
 ] as const;

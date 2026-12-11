@@ -3,6 +3,7 @@ import {
   createDefaultMixerState,
   MIXER_INSERT_COUNT,
   normalizeMixerState,
+  prismBeatLoopLengthToBeats,
 } from "@prismdaw/shared";
 import type {
   DelayDivision,
@@ -10,6 +11,13 @@ import type {
   MixerInsert,
   MixerState,
 } from "@prismdaw/shared";
+import {
+  evaluatePrismBeatCurve,
+  isVolumeGateMode,
+  PRISM_BEAT_MODE_INDEX,
+  PRISM_BEAT_PROCESSOR_NAME,
+  PRISM_BEAT_WORKLET_URL,
+} from "./prismBeatCurve";
 import { createReverbImpulseResponse } from "./synthEngine";
 
 interface PluginGraphHandle {
@@ -36,6 +44,8 @@ export interface MixerEngineOptions {
   enableMeters?: boolean;
   /** Optional custom destination node; defaults to ctx.destination. */
   destination?: AudioNode;
+  /** Total duration in seconds when rendering on OfflineAudioContext (used by PrismBeat fallback). */
+  offlineDurationSec?: number;
 }
 
 function delayDivisionToSeconds(division: DelayDivision, bpm: number): number {
@@ -100,15 +110,25 @@ export class MixerEngine {
   private readonly ctx: BaseAudioContext;
   private readonly isOffline: boolean;
   private readonly enableMeters: boolean;
+  private readonly offlineDurationSec: number;
   private readonly inserts = new Map<number, InsertBusNodes>();
+  private readonly prismBeatWorkletNodes = new Set<AudioWorkletNode>();
+  private readonly limiterNodes = new Map<string, DynamicsCompressorNode>();
   private reverbImpulseCache: AudioBuffer | null = null;
   private lastBpm = 124;
+  private lastMixerState: MixerState = createDefaultMixerState();
+  private isTransportPlaying = false;
+  private transportStartAudioTime = 0;
+  private workletLoaded = false;
+  private workletLoadingPromise: Promise<boolean> | null = null;
 
   constructor(ctx: BaseAudioContext, options?: MixerEngineOptions) {
     this.ctx = ctx;
     this.isOffline =
       typeof OfflineAudioContext !== "undefined" && ctx instanceof OfflineAudioContext;
     this.enableMeters = options?.enableMeters ?? !this.isOffline;
+    this.offlineDurationSec = options?.offlineDurationSec ?? 16;
+    this.isTransportPlaying = this.isOffline;
 
     const destination = options?.destination ?? ctx.destination;
 
@@ -202,8 +222,82 @@ export class MixerEngine {
     return Math.max(0, Math.min(1, peak));
   }
 
+  /**
+   * Reads the live Gain Reduction (in dB, <= 0) for a Limiter FX slot on an insert.
+   * Returns 0 if no active compressor node exists for that slot.
+   */
+  public readLimiterReductionDb(insertId: number, slotId: string): number {
+    const comp = this.limiterNodes.get(`${clampMixerTrack(insertId)}:${slotId}`);
+    if (!comp || typeof comp.reduction !== "number" || !Number.isFinite(comp.reduction)) {
+      return 0;
+    }
+    return Math.min(0, comp.reduction);
+  }
+
+  public get isPrismBeatWorkletReady(): boolean {
+    return this.workletLoaded;
+  }
+
+  /**
+   * Registers the PrismBeat AudioWorkletProcessor module on this BaseAudioContext.
+   * Safe to call multiple times; resolves to `false` if AudioWorklet is unavailable
+   * (allowing seamless Volume Gate fallback).
+   */
+  public async ensurePrismBeatWorklet(): Promise<boolean> {
+    if (this.workletLoaded) return true;
+    if (this.workletLoadingPromise) return this.workletLoadingPromise;
+
+    if (
+      typeof AudioWorkletNode === "undefined" ||
+      !this.ctx.audioWorklet ||
+      typeof this.ctx.audioWorklet.addModule !== "function"
+    ) {
+      return false;
+    }
+
+    this.workletLoadingPromise = this.ctx.audioWorklet
+      .addModule(PRISM_BEAT_WORKLET_URL)
+      .then(() => {
+        this.workletLoaded = true;
+        // Re-apply current mixer state so any active PrismBeat slot upgrades from fallback
+        this.applyState(this.lastMixerState, this.lastBpm);
+        return true;
+      })
+      .catch(() => {
+        return false;
+      });
+
+    return this.workletLoadingPromise;
+  }
+
+  /**
+   * Syncs transport playback state and optional beat-1 phase reset to all active PrismBeat nodes.
+   */
+  public setTransportState(isPlaying: boolean, resetPhase = false): void {
+    this.isTransportPlaying = isPlaying;
+    const now = typeof this.ctx.currentTime === "number" ? this.ctx.currentTime : 0;
+    if (resetPhase) {
+      this.transportStartAudioTime = now;
+    }
+
+    for (const node of this.prismBeatWorkletNodes) {
+      const playingParam = node.parameters.get("isPlaying");
+      if (playingParam && typeof playingParam.setValueAtTime === "function") {
+        playingParam.setValueAtTime(isPlaying ? 1 : 0, now);
+      }
+      if (resetPhase) {
+        try {
+          node.port.postMessage({ type: "reset" });
+        } catch {
+          // Ignore closed worklet ports
+        }
+      }
+    }
+  }
+
   public applyState(rawMixer: MixerState | null | undefined, bpm = this.lastBpm): void {
     const mixer = normalizeMixerState(rawMixer);
+    this.lastMixerState = mixer;
     const safeBpm = Number.isFinite(bpm) ? Math.max(40, Math.min(240, bpm)) : 124;
     this.lastBpm = safeBpm;
     const now = typeof this.ctx.currentTime === "number" ? this.ctx.currentTime : 0;
@@ -216,6 +310,8 @@ export class MixerEngine {
         break;
       }
     }
+
+    let anyPrismBeatEnabled = false;
 
     for (let id = 0; id <= MIXER_INSERT_COUNT; id += 1) {
       const insertState = mixer.inserts[id];
@@ -234,16 +330,28 @@ export class MixerEngine {
       }
 
       const enabledEffects = insertState.effects.filter((fx) => fx.enabled);
-      const hasDelay = enabledEffects.some((fx) => fx.type === "delay");
+      const hasBpmSyncedFx = enabledEffects.some(
+        (fx) => fx.type === "delay" || fx.type === "prismbeat",
+      );
+      const hasPrismBeat = enabledEffects.some((fx) => fx.type === "prismbeat");
+      if (hasPrismBeat) {
+        anyPrismBeatEnabled = true;
+      }
+
       const fxSignature = JSON.stringify({
         effects: enabledEffects,
-        bpm: hasDelay ? Math.round(safeBpm * 10) : 0,
+        bpm: hasBpmSyncedFx ? Math.round(safeBpm * 10) : 0,
+        worklet: hasPrismBeat ? this.workletLoaded : false,
       });
 
       if (fxSignature !== bus.lastFxSignature) {
         this.rebuildInsertFxChain(bus, enabledEffects, safeBpm, now);
         bus.lastFxSignature = fxSignature;
       }
+    }
+
+    if (anyPrismBeatEnabled && !this.isOffline && !this.workletLoaded && !this.workletLoadingPromise) {
+      void this.ensurePrismBeatWorklet();
     }
   }
 
@@ -266,7 +374,7 @@ export class MixerEngine {
 
     let currentNode: AudioNode = bus.fxInput;
     for (const slot of enabledEffects) {
-      const built = this.createPluginGraph(slot, bpm, now);
+      const built = this.createPluginGraph(bus.id, slot, bpm, now);
       if (!built) continue;
       currentNode.connect(built.input);
       currentNode = built.output;
@@ -283,6 +391,7 @@ export class MixerEngine {
   }
 
   private createPluginGraph(
+    insertId: number,
     slot: MixerEffectSlot,
     bpm: number,
     now: number,
@@ -334,11 +443,16 @@ export class MixerEngine {
         makeup.gain.setValueAtTime(linearMakeup, now);
 
         comp.connect(makeup);
+        const limiterKey = `${insertId}:${slot.id}`;
+        this.limiterNodes.set(limiterKey, comp);
 
         return {
           input: comp,
           output: makeup,
           dispose: () => {
+            if (this.limiterNodes.get(limiterKey) === comp) {
+              this.limiterNodes.delete(limiterKey);
+            }
             safeDisconnect(comp);
             safeDisconnect(makeup);
           },
@@ -461,6 +575,117 @@ export class MixerEngine {
             safeDisconnect(driveGain);
             safeDisconnect(shaper);
             safeDisconnect(trimGain);
+          },
+        };
+      }
+
+      case "prismbeat": {
+        const input = this.ctx.createGain();
+        const output = this.ctx.createGain();
+        const dryGain = this.ctx.createGain();
+        const wetGain = this.ctx.createGain();
+
+        const mix = Math.max(0, Math.min(1, slot.params.mix));
+        dryGain.gain.setValueAtTime(1 - mix, now);
+        wetGain.gain.setValueAtTime(mix, now);
+
+        input.connect(dryGain);
+        dryGain.connect(output);
+
+        const loopBeats = prismBeatLoopLengthToBeats(slot.params.loopLength);
+
+        if (this.workletLoaded && typeof AudioWorkletNode !== "undefined") {
+          try {
+            const workletNode = new AudioWorkletNode(this.ctx, PRISM_BEAT_PROCESSOR_NAME, {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              outputChannelCount: [2],
+            });
+
+            const bpmParam = workletNode.parameters.get("bpm");
+            const isPlayingParam = workletNode.parameters.get("isPlaying");
+            const modeParam = workletNode.parameters.get("mode");
+            const loopBeatsParam = workletNode.parameters.get("loopBeats");
+            const smoothParam = workletNode.parameters.get("smooth");
+
+            bpmParam?.setValueAtTime(bpm, now);
+            isPlayingParam?.setValueAtTime(this.isOffline || this.isTransportPlaying ? 1 : 0, now);
+            modeParam?.setValueAtTime(PRISM_BEAT_MODE_INDEX[slot.params.mode] ?? 0, now);
+            loopBeatsParam?.setValueAtTime(loopBeats, now);
+            smoothParam?.setValueAtTime(slot.params.smooth, now);
+
+            input.connect(workletNode);
+            workletNode.connect(wetGain);
+            wetGain.connect(output);
+
+            this.prismBeatWorkletNodes.add(workletNode);
+
+            return {
+              input,
+              output,
+              dispose: () => {
+                this.prismBeatWorkletNodes.delete(workletNode);
+                safeDisconnect(input);
+                safeDisconnect(dryGain);
+                safeDisconnect(workletNode);
+                safeDisconnect(wetGain);
+                safeDisconnect(output);
+              },
+            };
+          } catch {
+            // Fall through cleanly to Volume Gate fallback if AudioWorkletNode creation fails
+          }
+        }
+
+        // Graceful fallback when AudioWorklet is unavailable: Volume Gate envelope on GainNode
+        const gateGain = this.ctx.createGain();
+        gateGain.gain.setValueAtTime(1, now);
+        input.connect(gateGain);
+        gateGain.connect(wetGain);
+        wetGain.connect(output);
+
+        let intervalId: ReturnType<typeof setInterval> | null = null;
+        if (isVolumeGateMode(slot.params.mode)) {
+          const loopSec = (60 / bpm) * loopBeats;
+          if (this.isOffline) {
+            const stepSec = (60 / bpm) / 8; // 1/32nd-note automation resolution
+            for (let t = 0; t <= this.offlineDurationSec; t += stepSec) {
+              const phase = (t % loopSec) / loopSec;
+              const val = evaluatePrismBeatCurve(slot.params.mode, phase, slot.params.loopLength);
+              gateGain.gain.setValueAtTime(val, t);
+            }
+          } else if (typeof setInterval === "function") {
+            const smoothTau = 0.004 + slot.params.smooth * 0.025;
+            intervalId = setInterval(() => {
+              const tNow = typeof this.ctx.currentTime === "number" ? this.ctx.currentTime : 0;
+              if (!this.isTransportPlaying) {
+                setParamSafe(gateGain.gain, 1, tNow, false);
+                return;
+              }
+              const elapsed = Math.max(0, tNow - this.transportStartAudioTime);
+              const phase = (elapsed % loopSec) / loopSec;
+              const val = evaluatePrismBeatCurve(slot.params.mode, phase, slot.params.loopLength);
+              if (typeof gateGain.gain.setTargetAtTime === "function") {
+                gateGain.gain.setTargetAtTime(val, tNow, smoothTau);
+              } else {
+                gateGain.gain.value = val;
+              }
+            }, 25);
+          }
+        }
+
+        return {
+          input,
+          output,
+          dispose: () => {
+            if (intervalId !== null) {
+              clearInterval(intervalId);
+            }
+            safeDisconnect(input);
+            safeDisconnect(dryGain);
+            safeDisconnect(gateGain);
+            safeDisconnect(wetGain);
+            safeDisconnect(output);
           },
         };
       }

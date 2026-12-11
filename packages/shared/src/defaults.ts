@@ -20,6 +20,9 @@ import {
     type MixerPluginParamsByType,
     type MixerPluginType,
     type MixerState,
+    type PrismBeatLoopLength,
+    type PrismBeatMode,
+    type PrismBeatParams,
     type ReverbPluginParams,
     type SoftClipperPluginParams,
 } from "./types/mixer";
@@ -887,6 +890,38 @@ export function clampMixerTrack(raw: unknown): number {
 }
 
 const VALID_DELAY_DIVISIONS = new Set<DelayDivision>(["1/4", "1/8", "1/8D", "1/16"]);
+const VALID_PRISMBEAT_MODES = new Set<PrismBeatMode>([
+    "halftime",
+    "reverse",
+    "stutter",
+    "pump",
+    "gate",
+    "tapestop",
+]);
+const VALID_PRISMBEAT_LOOPS = new Set<PrismBeatLoopLength>(["1/2", "1", "2"]);
+
+export function prismBeatLoopLengthToBeats(loopLength: PrismBeatLoopLength): number {
+    switch (loopLength) {
+        case "1/2":
+            return 2;
+        case "2":
+            return 8;
+        case "1":
+        default:
+            return 4;
+    }
+}
+
+export function hasEnabledPrismBeatEffect(mixer?: MixerState | null): boolean {
+    if (!mixer?.inserts) return false;
+    for (const insert of Object.values(mixer.inserts)) {
+        if (!insert?.effects) continue;
+        if (insert.effects.some((fx) => fx.enabled && fx.type === "prismbeat")) {
+            return true;
+        }
+    }
+    return false;
+}
 
 export function createDefaultPluginParams<T extends MixerPluginType>(
     type: T,
@@ -924,6 +959,13 @@ export function createDefaultPluginParams<T extends MixerPluginType>(
                 clipAmount: 0.55,
                 outputGain: 0.9,
             } as MixerPluginParamsByType[T];
+        case "prismbeat":
+            return {
+                mode: "halftime",
+                mix: 1.0,
+                loopLength: "1",
+                smooth: 0.15,
+            } as MixerPluginParamsByType[T];
     }
 }
 
@@ -943,6 +985,13 @@ export function createMixerEffectSlot(type: MixerPluginType, id: string): MixerE
                 type: "softclipper",
                 enabled: true,
                 params: createDefaultPluginParams("softclipper"),
+            };
+        case "prismbeat":
+            return {
+                id,
+                type: "prismbeat",
+                enabled: true,
+                params: createDefaultPluginParams("prismbeat"),
             };
     }
 }
@@ -1008,6 +1057,21 @@ export function normalizeMixerEffectSlot(raw: unknown, fallbackId: string): Mixe
                 outputGain: clampMixerNum(p.outputGain, 0.25, 1.5, defaults.outputGain),
             };
             return { id, type: "softclipper", enabled, params };
+        }
+        case "prismbeat": {
+            const defaults = createDefaultPluginParams("prismbeat");
+            const rawMode = typeof p.mode === "string" ? (p.mode as PrismBeatMode) : defaults.mode;
+            const rawLoop =
+                typeof p.loopLength === "string"
+                    ? (p.loopLength as PrismBeatLoopLength)
+                    : defaults.loopLength;
+            const params: PrismBeatParams = {
+                mode: VALID_PRISMBEAT_MODES.has(rawMode) ? rawMode : defaults.mode,
+                mix: clampMixerNum(p.mix, 0, 1, defaults.mix),
+                loopLength: VALID_PRISMBEAT_LOOPS.has(rawLoop) ? rawLoop : defaults.loopLength,
+                smooth: clampMixerNum(p.smooth, 0, 1, defaults.smooth),
+            };
+            return { id, type: "prismbeat", enabled, params };
         }
         default:
             return null;

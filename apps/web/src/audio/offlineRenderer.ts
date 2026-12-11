@@ -1,4 +1,5 @@
 import {
+  hasEnabledPrismBeatEffect,
   isSampledInstrumentId,
   PIANO_ROLL_MIN_STEP_SIZE,
   resolveChannelPatternVolume,
@@ -251,10 +252,17 @@ export async function renderProjectToWav(
   const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
   const mixer =
     typeof offlineCtx.createGain === "function"
-      ? new MixerEngine(offlineCtx, { enableMeters: false })
+      ? new MixerEngine(offlineCtx, {
+          enableMeters: false,
+          offlineDurationSec: totalDurationSec,
+        })
       : null;
   if (mixer) {
+    if (hasEnabledPrismBeatEffect(snapshot.mixer)) {
+      await mixer.ensurePrismBeatWorklet();
+    }
     mixer.applyState(snapshot.mixer, snapshot.transport.bpm);
+    mixer.setTransportState(true, true);
   }
   const engine = new SynthEngine(offlineCtx, mixer?.getInsertInput(0));
 

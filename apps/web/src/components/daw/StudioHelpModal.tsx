@@ -55,18 +55,18 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="daw-scroll max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] p-5 text-[var(--text-primary)] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <div>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="min-w-0">
             <h2 className="text-sm font-bold tracking-wide uppercase">
               Prism Studio Quick Reference
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Controls, Piano Roll shortcuts, Minimal Booth workflow &amp; collaboration
+              Sequencer, Mixer &amp; FX, Hybrid Instruments, Vocal Booth, Visualizer &amp; Sharing
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {onOpenFeedback ? (
               <button
                 type="button"
@@ -86,13 +86,13 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {/* Transport & Song Grid */}
-          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3">
+        <div className="daw-scroll grid grid-cols-1 gap-4 overflow-y-auto p-5 md:grid-cols-2">
+          {/* 1. Transport & Song Grid */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
             <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
               Transport &amp; Song Grid
             </h3>
-            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
               <li>
                 <strong className="text-[var(--text-primary)]">Pattern / Song Mode:</strong>{" "}
                 Loop the active pattern or play the full multi-bar arrangement.
@@ -106,18 +106,20 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
                 Click empty Song Grid cells to place the active pattern (or armed Booth take); click a clip to remove it.
               </li>
               <li>
-                <strong className="text-[var(--text-primary)]">Export .wav:</strong>{" "}
-                Renders Pattern or Song (including placed Booth takes) faster-than-real-time via OfflineAudioContext.
+                <strong className="text-[var(--text-primary)]">Export &amp; Save:</strong>{" "}
+                Rename your Studio in the header to set custom filenames for{" "}
+                <code className="font-mono text-[11px]">.wav</code> renders (including Mixer FX, sampled instruments, and Booth takes) and{" "}
+                <code className="font-mono text-[11px]">.json</code> session saves.
               </li>
             </ul>
           </section>
 
-          {/* Piano Roll (C2–C7) */}
-          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3">
+          {/* 2. Piano Roll (C2–C7) */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
             <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
               Piano Roll (C2–C7)
             </h3>
-            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
               <li>
                 <strong className="text-[var(--text-primary)]">Snap Grid:</strong>{" "}
                 Switch between <code className="font-mono text-[11px]">1</code>,{" "}
@@ -145,12 +147,75 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
             </ul>
           </section>
 
-          {/* Booth */}
-          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3">
+          {/* 3. Mixer & Stock FX */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
+            <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
+              Mixer &amp; Stock FX
+            </h3>
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+              <li>
+                <strong className="text-[var(--text-primary)]">Insert Routing:</strong>{" "}
+                Assign any Channel Rack row (<code className="font-mono text-[11px]">--</code> Master or{" "}
+                <code className="font-mono text-[11px]">1</code>–<code className="font-mono text-[11px]">12</code>) to a dedicated Mixer insert with fader, pan, Mute/Solo, and live peak meters.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">6 Stock Plugins:</strong>{" "}
+                Stack up to 4 FX slots per insert (and Master): <strong className="text-[var(--text-primary)]">Prism EQ</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Limiter / Comp</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Prism Delay</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Prism Reverb</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Soft Clipper</strong>, and BPM-synced{" "}
+                <strong className="text-[var(--text-primary)]">PrismBeat</strong> (Half-Time, Reverse, Tape Stop, Pump, Gate, Stutter).
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Hardware Controls:</strong>{" "}
+                Drag the 3 colored nodes directly on the Prism EQ graph. Drag rotary knobs vertically to adjust, hold{" "}
+                <code className="font-mono text-[11px]">Shift</code> for fine-tuning, or{" "}
+                <strong className="text-[var(--text-primary)]">double-click</strong> any knob to reset to default.
+              </li>
+            </ul>
+          </section>
+
+          {/* 4. Sounds, Visualizer & Themes */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
+            <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
+              Sounds, Visualizer &amp; Themes
+            </h3>
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+              <li>
+                <strong className="text-[var(--text-primary)]">Channel Rack:</strong>{" "}
+                Channels are isolated per pattern and can be dragged to reorder.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Hybrid Instrument Library:</strong>{" "}
+                Audition sounds directly in the categorized picker and mix instant procedural synths with{" "}
+                <code className="font-mono text-[11px] font-semibold text-[var(--accent-primary)]">Sampled</code> acoustic and orchestral instruments.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Visualizer:</strong>{" "}
+                Switch between 4 Prism shader presets (<strong className="text-[var(--text-primary)]">Prism Refraction</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Prism Tunnel</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Crystal Lattice</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Prism Pulse</strong>) with 6 audio-reactive sliders,{" "}
+                <code className="font-mono text-[11px]">Hide HUD</code>, and{" "}
+                <code className="font-mono text-[11px]">Fullscreen</code>.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Themes:</strong>{" "}
+                Switch between <strong className="text-[var(--text-primary)]">Obsidian</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Analog</strong>,{" "}
+                <strong className="text-[var(--text-primary)]">Midnight</strong>, and{" "}
+                <strong className="text-[var(--text-primary)]">Light</strong> from the header swatch picker.
+              </li>
+            </ul>
+          </section>
+
+          {/* 5. Vocal Booth */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
             <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
               Vocal Booth
             </h3>
-            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
               <li>
                 <strong className="text-[var(--text-primary)]">Synced Capture:</strong>{" "}
                 Start from the Voice sidebar; auto-starts at step 1 and auto-stops with a{" "}
@@ -171,15 +236,19 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
             </ul>
           </section>
 
-          {/* Collaboration & Voice */}
-          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3">
+          {/* 6. Collaboration & Sharing */}
+          <section className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)]/70 p-3.5">
             <h3 className="font-mono text-[11px] font-bold tracking-wider text-[var(--accent-primary)] uppercase">
-              Collaboration &amp; Voice
+              Collaboration &amp; Sharing
             </h3>
-            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
               <li>
                 <strong className="text-[var(--text-primary)]">Live Room Sync:</strong>{" "}
-                Share the Studio URL to jam together in real time across patterns, notes, and Song Grid.
+                Share the Studio URL to jam together in real time across patterns, notes, Mixer FX, and Song Grid.
+              </li>
+              <li>
+                <strong className="text-[var(--text-primary)]">Share Preview Links:</strong>{" "}
+                Generate read-only <code className="font-mono text-[11px]">/share/[id]</code> song previews with optional toggles to include a live studio invite link or allow listeners to export (<code className="font-mono text-[11px]">.wav</code> / <code className="font-mono text-[11px]">.json</code>).
               </li>
               <li>
                 <strong className="text-[var(--text-primary)]">Pattern Soft-Locks:</strong>{" "}

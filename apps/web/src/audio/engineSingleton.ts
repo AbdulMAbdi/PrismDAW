@@ -382,6 +382,11 @@ export function readMixerInsertPeak(insertId: number): number {
     return mixerEngine.readInsertPeak(insertId);
 }
 
+export function readMixerLimiterReductionDb(insertId: number, slotId: string): number {
+    if (!mixerEngine) return 0;
+    return mixerEngine.readLimiterReductionDb(insertId, slotId);
+}
+
 export function readAudioFrequencyBands(): AudioFrequencyBands {
     if (!audioAnalyser) {
         return SILENT_BANDS;
@@ -597,6 +602,7 @@ export async function startTransportPlayback(): Promise<number> {
         // Flip isPlaying BEFORE loop.start() so LookaheadScheduler's synchronous first tick
         // (Step 0 / Bar 1) is never skipped.
         useJamStore.getState().togglePlay();
+        mixerEngine?.setTransportState(true, true);
         loop.start();
         startVisualSyncLoop();
     }
@@ -619,6 +625,7 @@ export async function toggleTransportPlayback(): Promise<void> {
 
     // Flip isPlaying BEFORE loop.start() so Step 0 / Bar 1 triggers immediately on pass 1.
     useJamStore.getState().togglePlay();
+    mixerEngine?.setTransportState(true, true);
     loop.start();
     startVisualSyncLoop();
 }
@@ -627,6 +634,7 @@ export function pauseTransportPlayback(): void {
     if (scheduler) {
         scheduler.pause();
     }
+    mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();
     stopVisualSyncLoop();
@@ -637,6 +645,7 @@ export function stopTransportPlayback(): void {
     if (scheduler) {
         scheduler.stop();
     }
+    mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();
     stopVisualSyncLoop();
@@ -701,6 +710,7 @@ export function seekTransport(step: number): void {
     // Clear queued visual ticks so the playhead snaps immediately to the sought step
     visualQueue.length = 0;
     stopActiveBoothSources();
+    mixerEngine?.setTransportState(state.transport.isPlaying, true);
 
     if (mode === "song") {
         songStepCounter = safeStep;
