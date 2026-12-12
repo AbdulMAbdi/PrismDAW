@@ -102,6 +102,8 @@ export function PianoRoll() {
   const setPianoRollSnapStep = useJamStore((s) => s.setPianoRollSnapStep);
   const activeLiveMidiNotes = useJamStore((s) => s.activeLiveMidiNotes);
   const inProgressRecordedNotes = useJamStore((s) => s.inProgressRecordedNotes);
+  const isNoteRecArmed = useJamStore((s) => s.isNoteRecArmed);
+  const noteRecMode = useJamStore((s) => s.noteRecMode);
   const upsertPianoNote = useJamStore((s) => s.upsertPianoNote);
   const deletePianoNote = useJamStore((s) => s.deletePianoNote);
   const lastNoteDurationSteps = useJamStore((s) => s.lastNoteDurationSteps);
@@ -334,6 +336,28 @@ export function PianoRoll() {
   useEffect(() => {
     setPianoRollSnapStep(snapStep);
   }, [setPianoRollSnapStep, snapStep]);
+
+  // Gently auto-scroll horizontally to keep the playhead visible when Grow recording expands bars
+  useEffect(() => {
+    if (!isPlaying || !isNoteRecArmed || noteRecMode !== "grow") return;
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl || scrollEl.scrollWidth <= scrollEl.clientWidth) return;
+
+    const total = Math.max(16, activePattern?.lengthSteps ?? 16);
+    const activeIdx = currentStep % total;
+    const stepPx = (scrollEl.scrollWidth - 72) / total;
+    const playheadX = 72 + activeIdx * stepPx;
+    const visibleRight = scrollEl.scrollLeft + scrollEl.clientWidth;
+
+    if (activeIdx === 0) {
+      scrollEl.scrollTo({ left: 0, behavior: "smooth" });
+    } else if (playheadX > visibleRight - 100) {
+      scrollEl.scrollTo({
+        left: Math.max(0, playheadX - scrollEl.clientWidth * 0.4),
+        behavior: "smooth",
+      });
+    }
+  }, [activePattern?.lengthSteps, currentStep, isNoteRecArmed, isPlaying, noteRecMode]);
 
   const handleCellClick = async (
     midi: number,

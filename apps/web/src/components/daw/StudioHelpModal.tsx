@@ -114,7 +114,9 @@ export function StudioHelpModal({ isOpen, onClose, onOpenFeedback }: StudioHelpM
               <li>
                 <strong className="text-[var(--text-primary)]">Note Rec &amp; Metronome:</strong>{" "}
                 Arm <code className="font-mono text-[11px]">Note Rec</code> (●) with optional{" "}
-                <code className="font-mono text-[11px]">Click</code> metronome and 1-bar count-in to record live QWERTY/MIDI notes and drum hits quantized directly into the active pattern.
+                <code className="font-mono text-[11px]">Click</code> metronome and 1-bar count-in:{" "}
+                <strong className="text-[var(--text-primary)]">Grow</strong> mode auto-expands the pattern as you play (up to 8 bars) and captures true key-hold note lengths, while{" "}
+                <strong className="text-[var(--text-primary)]">Loop</strong> mode overdubs within the current pattern length.
               </li>
             </ul>
           </section>

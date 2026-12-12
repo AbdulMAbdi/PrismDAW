@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultRoomSnapshot } from "@prismdaw/shared";
 import {
   clampLiveOctave,
+  computeAutoGrowNextSteps,
+  computeHeldNoteDurationSteps,
+  computeTrimmedPatternSteps,
   mapQwertyKeyToMidi,
   parseRawMidiMessage,
   quantizeNoteDuration,
@@ -215,5 +218,186 @@ describe("Live Quantization & Overdub Commit Logic", () => {
     const kickStep0 = useJamStore.getState().patterns["pat-1"]!.stepsByChannel["kick"]![0]!;
     expect(kickStep0.active).toBe(true);
     expect(kickStep0.velocity).toBe(0.95);
+  });
+
+  it("converts true key-hold duration accurately across tempos (120 BPM & 90 BPM) and cross-bar holds", () => {
+    // 120 BPM -> 0.5s per beat, 0.125s per 16th-note step
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 1.0,
+        releaseTimeSec: 1.5, // 1 beat
+        bpm: 120,
+        startStep: 0,
+        snapStep: 1,
+        totalSteps: 32,
+      }),
+    ).toBe(4);
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 1.0,
+        releaseTimeSec: 1.25, // 1/2 beat
+        bpm: 120,
+        startStep: 4,
+        snapStep: 1,
+        totalSteps: 32,
+      }),
+    ).toBe(2);
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 1.0,
+        releaseTimeSec: 2.0, // 2 beats
+        bpm: 120,
+        startStep: 12, // held across bar 1 -> bar 2 boundary (steps 12..20)
+        snapStep: 1,
+        totalSteps: 32,
+      }),
+    ).toBe(8);
+
+    // 90 BPM -> 0.6667s per beat, 0.1667s per 16th-note step
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 2.0,
+        releaseTimeSec: 2.0 + 60 / 90, // 1 beat
+        bpm: 90,
+        startStep: 0,
+        snapStep: 0.5,
+        totalSteps: 32,
+      }),
+    ).toBe(4);
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 2.0,
+        releaseTimeSec: 2.0 + (60 / 90) * 2, // 2 beats
+        bpm: 90,
+        startStep: 0,
+        snapStep: 0.5,
+        totalSteps: 32,
+      }),
+    ).toBe(8);
+
+    // Quick staccato tap clamps to minimum snap division
+    expect(
+      computeHeldNoteDurationSteps({
+        pressTimeSec: 1.0,
+        releaseTimeSec: 1.02,
+        bpm: 120,
+        startStep: 0,
+        snapStep: 0.5,
+        totalSteps: 16,
+      }),
+    ).toBe(0.5);
+  });
+
+  it("extends recorded note duration when CC 64 sustain pedal delays noteOff", () => {
+    let clockSec = 1.0;
+    const committedDurations: number[] = [];
+    const pending = new Map<number, number>();
+
+    const manager = new MidiInputManager({
+      onNoteOn: (note) => {
+        pending.set(note, clockSec);
+      },
+      onNoteOff: (note) => {
+        const pressSec = pending.get(note);
+        if (pressSec === undefined) return;
+        pending.delete(note);
+        committedDurations.push(
+          computeHeldNoteDurationSteps({
+            pressTimeSec: pressSec,
+            releaseTimeSec: clockSec,
+            bpm: 120,
+            startStep: 0,
+            snapStep: 1,
+            totalSteps: 32,
+          }),
+        );
+      },
+    });
+
+    // Press sustain pedal, play C4 at t=1.0s, lift key at t=1.25s (1/2 beat), lift pedal at t=2.0s (2 beats)
+    manager.handleMidiMessage([0xb0, 64, 127]);
+    manager.handleMidiMessage([0x90, 60, 100]);
+    clockSec = 1.25;
+    manager.handleMidiMessage([0x80, 60, 0]);
+    expect(committedDurations).toHaveLength(0);
+
+    clockSec = 2.0;
+    manager.handleMidiMessage([0xb0, 64, 0]);
+    expect(committedDurations).toEqual([8]); // 2 full beats at 120 BPM
+  });
+
+  it("auto-grows pattern bars up to the 8-bar cap and trims empty trailing bars on Stop", () => {
+    // Grow mode triggers +1 bar at step totalSteps - 1
+    expect(
+      computeAutoGrowNextSteps({
+        currentStep: 14,
+        totalSteps: 16,
+        isNoteRecArmed: true,
+        mode: "grow",
+      }),
+    ).toBeNull();
+    expect(
+      computeAutoGrowNextSteps({
+        currentStep: 15,
+        totalSteps: 16,
+        isNoteRecArmed: true,
+        mode: "grow",
+      }),
+    ).toBe(32);
+    expect(
+      computeAutoGrowNextSteps({
+        currentStep: 31,
+        totalSteps: 32,
+        isNoteRecArmed: true,
+        mode: "grow",
+      }),
+    ).toBe(48);
+    // Capped at 8 bars (128 steps)
+    expect(
+      computeAutoGrowNextSteps({
+        currentStep: 127,
+        totalSteps: 128,
+        isNoteRecArmed: true,
+        mode: "grow",
+      }),
+    ).toBeNull();
+    // Loop mode never expands
+    expect(
+      computeAutoGrowNextSteps({
+        currentStep: 15,
+        totalSteps: 16,
+        isNoteRecArmed: true,
+        mode: "loop",
+      }),
+    ).toBeNull();
+
+    // Smart trailing-bar trim on Stop
+    expect(
+      computeTrimmedPatternSteps({ initialBars: 1, currentBars: 4, maxRecordedBar: 3 }),
+    ).toBe(48); // Trims empty bar 4 back to 3 bars
+    expect(
+      computeTrimmedPatternSteps({ initialBars: 2, currentBars: 3, maxRecordedBar: 1 }),
+    ).toBe(32); // Never shrinks below initialBars
+    expect(
+      computeTrimmedPatternSteps({ initialBars: 1, currentBars: 3, maxRecordedBar: 3 }),
+    ).toBeNull(); // No trim needed
+
+    // Non-destructive store expansion preserves existing channels' steps & notes
+    const store = useJamStore.getState();
+    store.toggleStep("pat-1", "kick", 0);
+    store.commitRecordedPianoNote("pat-1", "piano", {
+      midi: 60,
+      startStep: 0,
+      durationSteps: 4,
+      velocity: 0.85,
+    });
+    store.setPatternLength("pat-1", 48);
+
+    const pat = useJamStore.getState().patterns["pat-1"]!;
+    expect(pat.lengthSteps).toBe(48);
+    expect(pat.stepsByChannel["kick"]![0]!.active).toBe(true);
+    expect(pat.stepsByChannel["kick"]!).toHaveLength(48);
+    expect(pat.notesByChannel["piano"]!).toHaveLength(1);
+    expect(pat.notesByChannel["piano"]![0]!.durationSteps).toBe(4);
   });
 });

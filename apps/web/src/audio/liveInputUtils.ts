@@ -241,3 +241,67 @@ export function quantizePercussionStep(continuousStep: number, totalSteps: numbe
   const rounded = Math.round(safeContinuous);
   return ((rounded % safeTotal) + safeTotal) % safeTotal;
 }
+
+export type NoteRecMode = "grow" | "loop";
+export const MAX_AUTO_GROW_BARS = 8;
+export const MAX_AUTO_GROW_STEPS = MAX_AUTO_GROW_BARS * 16;
+
+/**
+ * Returns the next pattern length in steps (+16 / +1 bar) when Grow mode should
+ * expand the pattern seamlessly before the playhead loops back to step 0,
+ * or `null` if no expansion should occur.
+ */
+export function computeAutoGrowNextSteps(params: {
+  currentStep: number;
+  totalSteps: number;
+  isNoteRecArmed: boolean;
+  mode: NoteRecMode;
+}): number | null {
+  if (!params.isNoteRecArmed || params.mode !== "grow") return null;
+  const safeTotal = Math.max(16, Math.round(params.totalSteps / 16) * 16);
+  if (safeTotal >= MAX_AUTO_GROW_STEPS) return null;
+  if (params.currentStep >= safeTotal - 1) {
+    return Math.min(MAX_AUTO_GROW_STEPS, safeTotal + 16);
+  }
+  return null;
+}
+
+/**
+ * Computes whether trailing empty auto-grown bars should be trimmed on Stop.
+ * Returns the target `lengthSteps` (multiple of 16) if trimming is needed, or `null`.
+ */
+export function computeTrimmedPatternSteps(params: {
+  initialBars: number;
+  currentBars: number;
+  maxRecordedBar: number;
+}): number | null {
+  const safeInitial = Math.max(1, Math.min(MAX_AUTO_GROW_BARS, Math.round(params.initialBars)));
+  const safeCurrent = Math.max(1, Math.min(MAX_AUTO_GROW_BARS, Math.round(params.currentBars)));
+  const safeMaxRecorded = Math.max(0, Math.min(MAX_AUTO_GROW_BARS, Math.round(params.maxRecordedBar)));
+
+  const targetBars = Math.max(safeInitial, safeMaxRecorded);
+  if (targetBars < safeCurrent) {
+    return targetBars * 16;
+  }
+  return null;
+}
+
+/**
+ * Converts a true key-hold elapsed duration `(releaseTimeSec - pressTimeSec)` at the
+ * current session BPM into a quantized Piano Roll `durationSteps` bounded cleanly
+ * within the pattern length.
+ */
+export function computeHeldNoteDurationSteps(params: {
+  pressTimeSec: number;
+  releaseTimeSec: number;
+  bpm: number;
+  startStep: number;
+  snapStep: number;
+  totalSteps: number;
+}): number {
+  const safeBpm = Number.isFinite(params.bpm) ? Math.max(40, Math.min(240, params.bpm)) : 124;
+  const secondsPerStep = 60 / (safeBpm * 4);
+  const elapsedSec = Math.max(0, params.releaseTimeSec - params.pressTimeSec);
+  const rawSteps = elapsedSec / secondsPerStep;
+  return quantizeNoteDuration(params.startStep, rawSteps, params.snapStep, params.totalSteps);
+}

@@ -74,6 +74,8 @@ export function TransportBar({ roomId }: { roomId: string }) {
   const setQwertyOctave = useJamStore((s) => s.setQwertyOctave);
   const isNoteRecArmed = useJamStore((s) => s.isNoteRecArmed);
   const toggleNoteRecArmed = useJamStore((s) => s.toggleNoteRecArmed);
+  const noteRecMode = useJamStore((s) => s.noteRecMode);
+  const setNoteRecMode = useJamStore((s) => s.setNoteRecMode);
   const metronomeEnabled = useJamStore((s) => s.metronomeEnabled);
   const toggleMetronome = useJamStore((s) => s.toggleMetronome);
   const countInEnabled = useJamStore((s) => s.countInEnabled);
@@ -770,21 +772,55 @@ export function TransportBar({ roomId }: { roomId: string }) {
                 <span>Click</span>
               </button>
 
-              {/* Optional 1-Bar Count-In Toggle (visible when Note Rec is armed) */}
+              {/* Optional Grow/Loop Mode + 1-Bar Count-In Toggles (visible when Note Rec is armed) */}
               {isNoteRecArmed ? (
-                <button
-                  type="button"
-                  onClick={toggleCountIn}
-                  aria-pressed={countInEnabled}
-                  title={countInEnabled ? "1-Bar Count-In: On" : "1-Bar Count-In: Off"}
-                  className={`flex h-8 items-center rounded-md border px-1.5 font-mono text-[10px] font-semibold transition ${
-                    countInEnabled
-                      ? "border-amber-400/60 bg-amber-400/15 text-amber-300"
-                      : "border-transparent bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  1-Bar
-                </button>
+                <>
+                  <div
+                    role="group"
+                    aria-label="Note recording pattern mode"
+                    className="flex h-8 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-0.5 font-mono text-[10px] font-semibold"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setNoteRecMode("grow")}
+                      aria-pressed={noteRecMode === "grow"}
+                      title="Grow mode: auto-expands pattern (+1 bar up to 8 bars) as you play"
+                      className={`rounded px-1.5 py-0.5 transition ${
+                        noteRecMode === "grow"
+                          ? "bg-[var(--accent-primary)] text-[var(--accent-primary-contrast)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      Grow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNoteRecMode("loop")}
+                      aria-pressed={noteRecMode === "loop"}
+                      title="Loop mode: overdubs within the current pattern length"
+                      className={`rounded px-1.5 py-0.5 transition ${
+                        noteRecMode === "loop"
+                          ? "bg-[var(--accent-secondary)] text-[var(--accent-secondary-contrast)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      Loop
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleCountIn}
+                    aria-pressed={countInEnabled}
+                    title={countInEnabled ? "1-Bar Count-In: On" : "1-Bar Count-In: Off"}
+                    className={`flex h-8 items-center rounded-md border px-1.5 font-mono text-[10px] font-semibold transition ${
+                      countInEnabled
+                        ? "border-amber-400/60 bg-amber-400/15 text-amber-300"
+                        : "border-transparent bg-[var(--bg-surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    1-Bar
+                  </button>
+                </>
               ) : null}
             </div>
 

@@ -110,6 +110,7 @@ export function ChannelRack() {
   const setSelectedLiveChannelId = useJamStore((s) => s.setSelectedLiveChannelId);
   const qwertyKeysEnabled = useJamStore((s) => s.qwertyKeysEnabled);
   const isNoteRecArmed = useJamStore((s) => s.isNoteRecArmed);
+  const noteRecMode = useJamStore((s) => s.noteRecMode);
   const setChannelReverbSend = useJamStore((s) => s.setChannelReverbSend);
 
   const addChannel = useJamStore((s) => s.addChannel);
@@ -118,6 +119,28 @@ export function ChannelRack() {
   const setChannelVolume = useJamStore((s) => s.setChannelVolume);
   const setChannelMixerTrack = useJamStore((s) => s.setChannelMixerTrack);
   const fillEveryNSteps = useJamStore((s) => s.fillEveryNSteps);
+
+  // Gently keep the moving playhead visible in Channel Rack when Grow mode expands bars
+  const activePatternSteps = activePatternId ? patterns[activePatternId]?.lengthSteps ?? 16 : 16;
+  useEffect(() => {
+    if (!isPlaying || !isNoteRecArmed || noteRecMode !== "grow") return;
+    const gridEl = rightGridRef.current;
+    if (!gridEl || gridEl.scrollWidth <= gridEl.clientWidth) return;
+
+    const total = Math.max(16, activePatternSteps);
+    const activeIdx = currentStep % total;
+    const playheadX = (activeIdx / total) * gridEl.scrollWidth;
+    const visibleRight = gridEl.scrollLeft + gridEl.clientWidth;
+
+    if (activeIdx === 0) {
+      gridEl.scrollTo({ left: 0, behavior: "smooth" });
+    } else if (playheadX > visibleRight - 80) {
+      gridEl.scrollTo({
+        left: Math.max(0, playheadX - gridEl.clientWidth * 0.4),
+        behavior: "smooth",
+      });
+    }
+  }, [activePatternSteps, currentStep, isNoteRecArmed, isPlaying, noteRecMode]);
 
   const activePattern = activePatternId ? patterns[activePatternId] : undefined;
   if (!activePattern) {

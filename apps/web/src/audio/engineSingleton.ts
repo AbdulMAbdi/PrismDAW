@@ -9,6 +9,7 @@ import {
 import type { AudioFrequencyBands, BoothClip, Channel, Pattern, SongClip } from "@prismdaw/shared";
 import { AudioAnalyser } from "./analyser";
 import { computeBoothAudibleDurationSec, getBoothBuffer } from "./boothCapture";
+import { computeAutoGrowNextSteps, computeTrimmedPatternSteps } from "./liveInputUtils";
 import { MixerEngine } from "./mixerEngine";
 import {
     SampledInstrumentEngine,
@@ -43,6 +44,69 @@ let hasScheduledPatternStep = false;
 const loopWrapListeners = new Set<() => void>();
 const activeCountInTimers: Array<ReturnType<typeof setTimeout>> = [];
 let isCountingInNow = false;
+
+interface GrowRecordingSession {
+    patternId: string;
+    initialBars: number;
+    didAutoGrow: boolean;
+    maxRecordedBar: number;
+}
+let activeGrowSession: GrowRecordingSession | null = null;
+
+function initGrowSessionIfNeeded(): void {
+    const state = useJamStore.getState();
+    const mode = state.transport.playbackMode ?? state.transport.mode;
+    if (!state.isNoteRecArmed || state.noteRecMode !== "grow" || mode !== "pattern") {
+        activeGrowSession = null;
+        return;
+    }
+    const activePattern = state.transport.activePatternId
+        ? state.patterns[state.transport.activePatternId]
+        : undefined;
+    if (!activePattern) {
+        activeGrowSession = null;
+        return;
+    }
+    activeGrowSession = {
+        patternId: activePattern.id,
+        initialBars: Math.max(1, Math.round(activePattern.lengthSteps / 16)),
+        didAutoGrow: false,
+        maxRecordedBar: 0,
+    };
+}
+
+/**
+ * Reports that a live note or drum hit touched `stepPosition` in `patternId`
+ * so trailing empty auto-grown bars can be trimmed accurately on Stop.
+ */
+export function markRecordedStepActivity(patternId: string, stepPosition: number): void {
+    if (!activeGrowSession || activeGrowSession.patternId !== patternId) return;
+    if (!Number.isFinite(stepPosition)) return;
+    const barNumber = Math.max(1, Math.floor(Math.max(0, stepPosition) / 16) + 1);
+    if (barNumber > activeGrowSession.maxRecordedBar) {
+        activeGrowSession.maxRecordedBar = barNumber;
+    }
+}
+
+function finalizeGrowSessionAndTrim(): void {
+    const session = activeGrowSession;
+    activeGrowSession = null;
+    if (!session || !session.didAutoGrow) return;
+
+    const state = useJamStore.getState();
+    const pattern = state.patterns[session.patternId];
+    if (!pattern) return;
+
+    const currentBars = Math.max(1, Math.round(pattern.lengthSteps / 16));
+    const trimmedSteps = computeTrimmedPatternSteps({
+        initialBars: session.initialBars,
+        currentBars,
+        maxRecordedBar: session.maxRecordedBar,
+    });
+    if (trimmedSteps !== null && trimmedSteps !== pattern.lengthSteps) {
+        state.setPatternLength(session.patternId, trimmedSteps);
+    }
+}
 
 function triggerMetronomeClick(ctx: AudioContext, time: number, isDownbeat: boolean): void {
     const osc = ctx.createOscillator();
@@ -635,16 +699,39 @@ export function getAudioEngine(): {
                     const patternLen = Math.max(1, activePattern.lengthSteps);
                     const stepInPattern = event.step % patternLen;
 
+                    // Grow mode: seamlessly expand +1 bar right before the playhead reaches the loop boundary
+                    const liveState = useJamStore.getState();
+                    const nextGrowSteps = computeAutoGrowNextSteps({
+                        currentStep: stepInPattern,
+                        totalSteps: patternLen,
+                        isNoteRecArmed: liveState.isNoteRecArmed,
+                        mode: liveState.noteRecMode,
+                    });
+                    if (nextGrowSteps !== null) {
+                        if (!activeGrowSession || activeGrowSession.patternId !== activePattern.id) {
+                            activeGrowSession = {
+                                patternId: activePattern.id,
+                                initialBars: Math.max(1, Math.round(patternLen / 16)),
+                                didAutoGrow: true,
+                                maxRecordedBar: 0,
+                            };
+                        } else {
+                            activeGrowSession.didAutoGrow = true;
+                        }
+                        liveState.setPatternLength(activePattern.id, nextGrowSteps);
+                    }
+
+                    const effectiveTotalSteps = nextGrowSteps ?? patternLen;
                     if (hasScheduledPatternStep && stepInPattern === 0 && lastPatternStepIndex > 0) {
                         notifyLoopWrap();
                     }
                     lastPatternStepIndex = stepInPattern;
                     lastPatternStepAudioTime = event.time;
                     lastPatternStepDurationSec = stepDurationSec;
-                    lastPatternTotalSteps = patternLen;
+                    lastPatternTotalSteps = effectiveTotalSteps;
                     hasScheduledPatternStep = true;
 
-                    if (useJamStore.getState().metronomeEnabled && stepInPattern % 4 === 0) {
+                    if (liveState.metronomeEnabled && stepInPattern % 4 === 0) {
                         triggerMetronomeClick(ctx, event.time, stepInPattern % 16 === 0);
                     }
 
@@ -711,6 +798,7 @@ function beginPlaybackWithOptionalCountIn(ctx: AudioContext, loop: LookaheadSche
 
     if (!shouldCountIn) {
         hasScheduledPatternStep = false;
+        initGrowSessionIfNeeded();
         useJamStore.getState().togglePlay();
         mixerEngine?.setTransportState(true, true);
         loop.start();
@@ -740,6 +828,7 @@ function beginPlaybackWithOptionalCountIn(ctx: AudioContext, loop: LookaheadSche
         isCountingInNow = false;
         useJamStore.getState().setCountInBeat(null);
         hasScheduledPatternStep = false;
+        initGrowSessionIfNeeded();
         if (!useJamStore.getState().transport.isPlaying) {
             useJamStore.getState().togglePlay();
         }
@@ -793,6 +882,7 @@ export function pauseTransportPlayback(): void {
     }
     hasScheduledPatternStep = false;
     notifyLoopWrap();
+    finalizeGrowSessionAndTrim();
     mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();
@@ -807,6 +897,7 @@ export function stopTransportPlayback(): void {
     }
     hasScheduledPatternStep = false;
     notifyLoopWrap();
+    finalizeGrowSessionAndTrim();
     mixerEngine?.setTransportState(false, true);
     sampledEngine?.stopAll();
     stopActiveBoothSources();

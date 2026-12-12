@@ -4,15 +4,18 @@ import {
   isSampledInstrumentId,
   resolveChannelPatternVolume,
   resolvePatternChannels,
+  roundStep,
 } from "@prismdaw/shared";
 import type { Channel, Pattern } from "@prismdaw/shared";
 import {
   getAudioEngine,
   getContinuousPatternClock,
+  markRecordedStepActivity,
   subscribeLoopWrap,
 } from "./engineSingleton";
 import {
-  quantizeNoteDuration,
+  computeHeldNoteDurationSteps,
+  MAX_AUTO_GROW_STEPS,
   quantizePercussionStep,
   quantizeStartStep,
 } from "./liveInputUtils";
@@ -29,9 +32,8 @@ interface PendingRecordedNote {
   channelId: string;
   midi: number;
   startStep: number;
-  startTimeSec: number;
-  stepDurationSec: number;
-  totalSteps: number;
+  pressTimeSec: number;
+  bpmAtPress: number;
   snapStep: number;
   velocity: number;
 }
@@ -186,23 +188,48 @@ class LiveNoteInputController {
     const clock = getContinuousPatternClock();
 
     if (state.isNoteRecArmed && mode === "pattern" && clock.isPlaying && !clock.isCountingIn) {
+      const pressTimeSec =
+        Number.isFinite(clock.audioTime) && clock.audioTime > 0
+          ? clock.audioTime
+          : performance.now() / 1000;
+
       if (isPercussionChannel(channel)) {
         const stepIndex = quantizePercussionStep(clock.continuousStep, clock.totalSteps);
         state.commitRecordedPercussionStep(pattern.id, channel.id, stepIndex, velocity);
+        markRecordedStepActivity(pattern.id, stepIndex);
       } else {
-        const startStep = quantizeStartStep(
-          clock.continuousStep,
-          state.pianoRollSnapStep,
-          clock.totalSteps,
+        // In Grow mode below the 8-bar cap, allow an early downbeat near the end of a bar
+        // to land on the next bar's beat 1 (auto-expanding) instead of wrapping to step 0.
+        let totalSteps = clock.totalSteps;
+        let startStep: number;
+        const rawSnapped = roundStep(
+          Math.round(clock.continuousStep / state.pianoRollSnapStep) * state.pianoRollSnapStep,
         );
+        if (
+          state.noteRecMode === "grow" &&
+          rawSnapped >= totalSteps &&
+          totalSteps < MAX_AUTO_GROW_STEPS
+        ) {
+          const expandedSteps = Math.min(MAX_AUTO_GROW_STEPS, totalSteps + 16);
+          state.setPatternLength(pattern.id, expandedSteps);
+          totalSteps = expandedSteps;
+          startStep = Math.min(totalSteps - state.pianoRollSnapStep, rawSnapped);
+        } else {
+          startStep = quantizeStartStep(
+            clock.continuousStep,
+            state.pianoRollSnapStep,
+            totalSteps,
+          );
+        }
+
+        markRecordedStepActivity(pattern.id, startStep);
         this.pendingRecordings.set(midiNote, {
           patternId: pattern.id,
           channelId: channel.id,
           midi: midiNote,
           startStep,
-          startTimeSec: clock.audioTime,
-          stepDurationSec: clock.stepDurationSec,
-          totalSteps: clock.totalSteps,
+          pressTimeSec,
+          bpmAtPress: state.transport.bpm,
           snapStep: state.pianoRollSnapStep,
           velocity,
         });
@@ -210,6 +237,33 @@ class LiveNoteInputController {
     }
 
     this.syncVisualState();
+  }
+
+  private commitPendingNote(pending: PendingRecordedNote, releaseTimeSec: number): void {
+    const state = useJamStore.getState();
+    const livePattern = state.patterns[pending.patternId];
+    const liveTotalSteps = Math.max(16, livePattern?.lengthSteps ?? 16);
+
+    const durationSteps = computeHeldNoteDurationSteps({
+      pressTimeSec: pending.pressTimeSec,
+      releaseTimeSec,
+      bpm: state.transport.bpm || pending.bpmAtPress,
+      startStep: pending.startStep,
+      snapStep: pending.snapStep,
+      totalSteps: liveTotalSteps,
+    });
+
+    markRecordedStepActivity(
+      pending.patternId,
+      pending.startStep + Math.max(0, durationSteps - 0.01),
+    );
+
+    state.commitRecordedPianoNote(pending.patternId, pending.channelId, {
+      midi: pending.midi,
+      startStep: pending.startStep,
+      durationSteps,
+      velocity: pending.velocity,
+    });
   }
 
   noteOff(rawMidiNote: number): void {
@@ -224,21 +278,11 @@ class LiveNoteInputController {
     if (pending) {
       this.pendingRecordings.delete(midiNote);
       const clock = getContinuousPatternClock();
-      const elapsedSec = Math.max(0, clock.audioTime - pending.startTimeSec);
-      const elapsedSteps = elapsedSec / Math.max(0.01, pending.stepDurationSec);
-      const durationSteps = quantizeNoteDuration(
-        pending.startStep,
-        elapsedSteps,
-        pending.snapStep,
-        pending.totalSteps,
-      );
-
-      useJamStore.getState().commitRecordedPianoNote(pending.patternId, pending.channelId, {
-        midi: pending.midi,
-        startStep: pending.startStep,
-        durationSteps,
-        velocity: pending.velocity,
-      });
+      const releaseTimeSec =
+        Number.isFinite(clock.audioTime) && clock.audioTime > 0
+          ? clock.audioTime
+          : performance.now() / 1000;
+      this.commitPendingNote(pending, releaseTimeSec);
     }
 
     this.syncVisualState();
@@ -247,24 +291,15 @@ class LiveNoteInputController {
   finalizePendingRecordings(): void {
     if (this.pendingRecordings.size === 0) return;
     const clock = getContinuousPatternClock();
+    const releaseTimeSec =
+      Number.isFinite(clock.audioTime) && clock.audioTime > 0
+        ? clock.audioTime
+        : performance.now() / 1000;
     const entries = Array.from(this.pendingRecordings.values());
     this.pendingRecordings.clear();
 
     for (const pending of entries) {
-      const elapsedSec = Math.max(0, clock.audioTime - pending.startTimeSec);
-      const elapsedSteps = elapsedSec / Math.max(0.01, pending.stepDurationSec);
-      const durationSteps = quantizeNoteDuration(
-        pending.startStep,
-        elapsedSteps,
-        pending.snapStep,
-        pending.totalSteps,
-      );
-      useJamStore.getState().commitRecordedPianoNote(pending.patternId, pending.channelId, {
-        midi: pending.midi,
-        startStep: pending.startStep,
-        durationSteps,
-        velocity: pending.velocity,
-      });
+      this.commitPendingNote(pending, releaseTimeSec);
     }
 
     this.syncVisualState();

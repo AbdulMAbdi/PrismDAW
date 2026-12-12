@@ -313,6 +313,7 @@ export interface JamStoreState {
   qwertyKeysEnabled: boolean;
   qwertyOctave: number;
   isNoteRecArmed: boolean;
+  noteRecMode: "grow" | "loop";
   metronomeEnabled: boolean;
   countInEnabled: boolean;
   countInBeat: number | null;
@@ -324,6 +325,7 @@ export interface JamStoreState {
   toggleQwertyKeys: () => void;
   setQwertyOctave: (octave: number) => void;
   toggleNoteRecArmed: () => void;
+  setNoteRecMode: (mode: "grow" | "loop") => void;
   toggleMetronome: () => void;
   toggleCountIn: () => void;
   setCountInBeat: (beat: number | null) => void;
@@ -449,6 +451,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
   qwertyKeysEnabled: false,
   qwertyOctave: 3,
   isNoteRecArmed: false,
+  noteRecMode: "grow",
   metronomeEnabled: false,
   countInEnabled: true,
   countInBeat: null,
@@ -464,6 +467,7 @@ export const useJamStore = create<JamStoreState>((set) => ({
       qwertyOctave: Math.max(2, Math.min(6, Math.round(Number.isFinite(octave) ? octave : 3))),
     }),
   toggleNoteRecArmed: () => set((state) => ({ isNoteRecArmed: !state.isNoteRecArmed })),
+  setNoteRecMode: (noteRecMode) => set({ noteRecMode }),
   toggleMetronome: () => set((state) => ({ metronomeEnabled: !state.metronomeEnabled })),
   toggleCountIn: () => set((state) => ({ countInEnabled: !state.countInEnabled })),
   setCountInBeat: (countInBeat) => set({ countInBeat }),
